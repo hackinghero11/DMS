@@ -1,0 +1,65 @@
+spring:
+  application:
+    name: dms
+  servlet:
+    multipart:
+      file-size-threshold: 0B
+      max-file-size: ${DMS_MAX_UPLOAD_SIZE:50MB}
+      max-request-size: ${DMS_MAX_REQUEST_SIZE:51MB}
+      resolve-lazily: true
+  datasource:
+    url: ${DMS_DB_URL:jdbc:postgresql://127.0.0.1:5432/dms}
+    username: ${DMS_DB_USER}
+    password: ${DMS_DB_PASSWORD}
+  flyway:
+    user: ${DMS_MIGRATION_USER}
+    password: ${DMS_MIGRATION_PASSWORD}
+    default-schema: dms_migrations
+    schemas: dms_migrations,dms
+    clean-disabled: true
+  data:
+    redis:
+      host: ${DMS_REDIS_HOST:127.0.0.1}
+      port: ${DMS_REDIS_PORT:6379}
+      password: ${DMS_REDIS_PASSWORD}
+      ssl:
+        enabled: ${DMS_REDIS_TLS:false}
+      connect-timeout: 2s
+      timeout: 2s
+  mvc:
+    log-request-details: false
+server:
+  forward-headers-strategy: none
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+springdoc:
+  api-docs:
+    enabled: ${DMS_OPENAPI_ENABLED:false}
+  swagger-ui:
+    enabled: ${DMS_OPENAPI_ENABLED:false}
+    persist-authorization: false
+dms:
+  storage:
+    default-provider: ${DMS_STORAGE_PROVIDER:LOCAL}
+    local-enabled: ${DMS_LOCAL_STORAGE_ENABLED:true}
+    local-directory: ${DMS_LOCAL_STORAGE_DIRECTORY:./dms-storage}
+    s3-enabled: ${DMS_S3_ENABLED:false}
+    s3-bucket: ${DMS_S3_BUCKET:}
+    s3-endpoint: ${DMS_S3_ENDPOINT:}
+    s3-region: ${AWS_REGION:us-east-1}
+    s3-path-style: ${DMS_S3_PATH_STYLE:false}
+    max-upload-size: ${DMS_MAX_UPLOAD_SIZE:50MB}
+    cleanup-enabled: ${DMS_STORAGE_CLEANUP_ENABLED:true}
+    cleanup-interval: ${DMS_STORAGE_CLEANUP_INTERVAL:PT30S}
+  auth:
+    signing-key: ${DMS_JWT_SIGNING_KEY}
+    issuer: ${DMS_JWT_ISSUER:dms}
+    audience: ${DMS_JWT_AUDIENCE:dms-api}
+    access-ttl: ${DMS_ACCESS_TTL:PT5M}
+    refresh-ttl: ${DMS_REFRESH_TTL:P7D}
+    cookie-secure: true
+    login-limit: ${DMS_LOGIN_LIMIT:10}
+    registration-limit: ${DMS_REGISTRATION_LIMIT:10}
+    rate-window: ${DMS_AUTH_RATE_WINDOW:PT1M}

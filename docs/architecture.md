@@ -1,0 +1,56 @@
+# Architecture
+
+## Runtime and trust boundaries
+
+The modular monolith runs on Java 21 and Spring Boot. A same-origin React TypeScript application consumes its versioned API. PostgreSQL owns identity, hierarchy, document metadata, and cleanup state. Redis enforces short-window authentication rate limits. Docker Compose supports PostgreSQL, Redis, a backend with a named filesystem volume, and a development MinIO endpoint.
+
+```mermaid
+flowchart LR
+    Browser[Browser] -->|HTTPS| Edge[Same-origin ingress and React assets]
+    Edge -->|API routes| App[Spring Boot modular monolith]
+    App -->|Identity, metadata and cleanup state| DB[(PostgreSQL)]
+    App -->|Rate limits| Redis[(Redis)]
+    App -->|Files with provider LOCAL| Local[(Private mounted filesystem)]
+    App -->|Files with provider S3| Cloud[(Private S3-compatible bucket)]
+```
+
+| Module | Responsibility and public interaction |
+| --- | --- |
+| Identity | Owns email/password accounts, session creation and revocation, token issuance and validation, and the active authenticated principal. Implemented in Sprint 1. |
+| Organizations | Owns organizations and the identity hierarchy. Supplies scoped role and active membership checks. Implemented in Sprint 2. |
+| Documents | Owns folders, file metadata, owner-scoped catalog queries, and upload, download and deletion use cases. |
+| Storage | A common streaming interface routes each object's operations to the provider recorded in PostgreSQL. |
+| Audit | Organization and file mutations record durable events. Future read APIs expose authorized organization-scoped audit queries. |
+
+## Layers and transactions
+
+- Organize packages by module first. Within a module, use an API adapter that maps HTTP DTOs, an application layer that coordinates use cases and transactions, a domain layer that holds policies and invariants, and infrastructure adapters for persistence and external services. Use Bean Validation for boundary constraints and enforce business invariants at the use case or domain boundary.
+- Keep dependencies pointing toward application and domain code. Publish small application interfaces for synchronous module calls and durable events or job records for deferred work. Keep persistence models and repositories internal to their owning module. Avoid dependency cycles and test module imports once the code exists.
+- Authorize and commit metadata mutations with their audit events. Storage writes and cleanup lock only the corresponding document row to serialize competing object operations. Scoped metadata changes use the organization lock, which is released during storage I/O.
+
+## Document lifecycle
+
+1. Check active organization membership and folder ownership. Stage a bounded upload on disk, validate the name and file type, and compute SHA-256. Reserve a row with the default provider and generated object key, then stream the staged bytes to that private provider.
+2. Recheck membership and the folder before publishing the row as `AVAILABLE`. Listings, search, metadata and download expose only the owner's available records. Download through the application with attachment headers and recheck scoped authorization every MiB.
+3. Delete by committing an immediately hidden `DELETING` row. Attempt physical object removal, then retry failures through the cleanup worker. The same worker cleans expired reservations and partial or abandoned writes using the recorded provider and key.
+
+```mermaid
+stateDiagram-v2
+    [*] --> UPLOADING: reserve validated staging
+    UPLOADING --> AVAILABLE: write and reauthorize
+    UPLOADING --> DELETING: failed write or publication
+    UPLOADING --> DELETED: expired reservation cleaned
+    AVAILABLE --> DELETING: owner deletes
+    DELETING --> DELETING: retry provider failure
+    DELETING --> DELETED: object removed
+```
+
+Folders belong to the same organization and owner as their contents. Organization locking serializes hierarchy changes. Moves reject cycles and nesting beyond 32 folders. Delete checks include active child folders and both available and uploading documents. See the [storage guide](storage.md) for deployments and limits.
+
+## Runtime dependencies
+
+Sprint 1 targets Java 21 and pins Spring Boot 4.1.3, Maven Wrapper 3.9.11, Node 24.20.0, PostgreSQL 18.7 and Redis 8.10.1. `frontend/package-lock.json` pins the npm dependency graph. The backend compiles with `--release 21`. [Spring Boot 4.1 system requirements](https://docs.spring.io/spring-boot/4.1/system-requirements.html)
+
+Flyway includes its PostgreSQL module. The S3 adapter uses AWS SDK for Java 2.59.11. MinIO exercises the S3-compatible path in development. [Flyway PostgreSQL reference](https://documentation.red-gate.com/flyway/reference/database-driver-reference/postgresql-database)
+
+Run containers with non-root users and private service networks. Keep durable volumes or managed persistence separate from application containers. Configure request limits and timeouts at the ingress and application, and keep management endpoints on an internal network. Use distinct service credentials and health probes with minimal response bodies.

@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: ${DMS_DB_NAME:-dms}
+      POSTGRES_USER: ${DMS_MIGRATION_USER:?Set DMS_MIGRATION_USER}
+      POSTGRES_PASSWORD: ${DMS_MIGRATION_PASSWORD:?Set DMS_MIGRATION_PASSWORD}
+      DMS_DB_USER: ${DMS_DB_USER:?Set DMS_DB_USER}
+      DMS_DB_PASSWORD: ${DMS_DB_PASSWORD:?Set DMS_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:${DMS_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-dms-roles.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:8.10.1-alpine
+    environment:
+      REDIS_PASSWORD: ${DMS_REDIS_PASSWORD:?Set DMS_REDIS_PASSWORD}
+    command: [sh, -ec, 'exec redis-server --requirepass "$$REDIS_PASSWORD" --save "" --appendonly no']
+    ports:
+      - "127.0.0.1:${DMS_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli PING | grep -qx PONG']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  postgres-data:

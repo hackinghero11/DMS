@@ -1,0 +1,42 @@
+# Secure Enterprise Document Management System
+
+The Java 21 Spring Boot modular monolith and React TypeScript client provide account authentication, organization management, and private file management. Sign in, open **Organizations**, and choose **My files** in an organization to use the explorer.
+
+## Run locally
+
+Install Java 21, Node 24 and npm 11, and Docker with Compose. The Maven Wrapper downloads the pinned Maven distribution on its first run. In PowerShell from the repository root, generate local credentials once and load them into your shell.
+
+```powershell
+if (-not (Test-Path -LiteralPath '.env')) {
+    $settings = @('DMS_DB_USER=dms_app', 'DMS_MIGRATION_USER=dms_migrator')
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        foreach ($name in @('DMS_DB_PASSWORD', 'DMS_MIGRATION_PASSWORD', 'DMS_REDIS_PASSWORD', 'DMS_JWT_SIGNING_KEY')) {
+            $bytes = New-Object byte[] 32
+            $rng.GetBytes($bytes)
+            $settings += "$name=$([Convert]::ToBase64String($bytes))"
+        }
+    } finally {
+        $rng.Dispose()
+    }
+    $settings | Set-Content -LiteralPath '.env' -Encoding ascii
+}
+Get-Content -LiteralPath '.env' | Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*=' } | ForEach-Object {
+    $name, $value = $_ -split '=', 2
+    Set-Item -LiteralPath "Env:$name" -Value $value
+}
+docker compose up -d --wait
+Push-Location backend
+.\mvnw.cmd spring-boot:run '-Dspring-boot.run.profiles=local'
+```
+
+In a second shell, from the repository root run `cd frontend`, `npm ci`, and `npm run dev`. Open [the local app](http://127.0.0.1:5173). The `local` profile binds the API to loopback and permits HTTP cookies for local development. Keep the generated `.env` private and reuse it with the initialized Compose volume. If using a different PostgreSQL host port, also set `DMS_DB_URL` to the matching JDBC URL. The frontend dev proxy target can be set with `DMS_DEV_API_TARGET`.
+
+Set `DMS_OPENAPI_ENABLED=true` before starting the backend to enable [local Swagger UI](http://127.0.0.1:8080/swagger-ui.html) and `/v3/api-docs`. The generated docs are disabled by default.
+
+## Verify
+
+- From `backend`, run `.\mvnw.cmd -Pintegration verify` with the Compose services running and the same environment loaded. This builds the executable JAR and runs unit and HTTP integration tests against PostgreSQL and Redis. The `verify` goal without the profile runs unit tests.
+- From `frontend`, run `npm ci` and `npm run build`. To run the authentication and organization browser tests, start the backend with the `local` profile, then run `npx playwright install chromium` and `npm test`. Playwright starts Vite automatically.
+
+For provider selection, filesystem mounts, and MinIO or AWS setup, see the [storage guide](docs/storage.md). The [engineering documentation](docs/README.md) and [progress log](docs/PROGRESS.md) record design decisions and verification results.

@@ -1,0 +1,22 @@
+# Sprint plan
+
+Each sprint requires an explicit request to implement it. The order below reflects dependencies. The [progress log](PROGRESS.md) records what has actually run and shipped.
+
+| Sprint | Implementation scope | Exit criteria |
+| --- | --- | --- |
+| 0. Engineering baseline | Inspect the repository and record requirements, architecture, database and security designs, HTTP contracts, sequencing, and progress. | Design documents agree on scope and access rules. Attempt available build and test entry points and record missing prerequisites. |
+| 1. Foundation and authentication | Establish Java 21, Spring Boot, Maven, React TypeScript, Compose, Redis, PostgreSQL, Flyway, and CI. Deliver registration, login, BCrypt, JWT access tokens, rotated refresh cookies, session revocation, and a protected dashboard. Covers R1. | Backend verification, a clean migration, frontend build, and browser authentication pass. Tests exercise incorrect credentials, unauthorized routes, expiry, rotation, replay, concurrent refresh, logout, and CSRF. |
+| 2. Organizations and identity hierarchy | Deliver organization creation and switching, expiring invitations, scoped roles, membership administration, departments, teams, and assignments. Covers R2 and prepares R6. | Cross-organization access, privilege escalation, and final-owner removal are denied. Organization administration records durable events. |
+| 3. Private folders and documents | Deliver the owner-private file explorer, nested folder operations, document search, streamed transfers, provider selection, and failure cleanup. Covers R3. | The same document API passes against mounted local storage and MinIO. Cross-organization and same-organization nonowner requests are denied. |
+| 4. Versions and sharing | Add version creation and history, member grants and revocation, and owner archival. Covers R4 and R5. | The authorization matrix passes across search, lists, history, downloads, and mutations. Concurrent version creation, grant revocation, and archival preserve integrity and visibility. |
+| 5. Audit access and release readiness | Add the minimized audit feed. Finish release security review, malware-scanning integration, recovery drills, operational monitoring, and deployment documentation. Completes R6 and R7. | Audit scoping, redaction, pre-publication scanning, migrations, recovery, capacity and dependency outages pass release criteria. |
+
+## Verification by layer
+
+- Domain and application tests cover permission combinations, membership changes, state transitions, validation, retry handling, and auditing decisions.
+- HTTP integration tests cover DTO and problem response contracts, cookie and CSRF behavior, authorization denial, pagination scope, and download headers.
+- PostgreSQL integration tests use a disposable real PostgreSQL instance for Flyway replay and upgrades, foreign keys, session state, authorized queries, isolation, and locking. Exercise Redis rate limits against a real disposable service. Test storage against local and representative S3-compatible adapters.
+- Frontend tests cover API error handling, session expiry, and document workflow states. Use browser tests for authorized and unauthorized flows using synthetic accounts and files.
+- CI runs build, tests, Compose validation where relevant, and dependency and secret scanning. Sprint closeout records exact commands, results, contract and schema updates, unresolved risks, and the pending next sprint.
+
+See the [requirements](requirements.md) for acceptance criteria and the [security verification cases](security.md#planned-organization-and-document-verification-cases) for planned negative-path coverage.

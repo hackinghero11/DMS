@@ -1,0 +1,41 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test } from '@playwright/test';
+
+test('registers, signs in, restores across tabs, and signs out', async ({ page, context }) => {
+  const email = `${randomUUID()}@example.test`;
+  const password = randomUUID();
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/login$/);
+
+  await page.getByRole('link', { name: 'Create an account' }).click();
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Register' }).click();
+  await expect(page.getByRole('status')).toContainText('Registration submitted');
+
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(randomUUID());
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('alert')).toContainText('Sign-in failed');
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+  await expect(page.getByText(email)).toBeVisible();
+
+  const refreshCookie = (await context.cookies()).find((cookie) => cookie.name.endsWith('dms-refresh'));
+  expect(Boolean(refreshCookie?.httpOnly && refreshCookie.sameSite === 'Strict')).toBe(true);
+  expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
+
+  const secondTab = await context.newPage();
+  await Promise.all([page.reload(), secondTab.goto('/dashboard')]);
+  await expect(page.getByText(email)).toBeVisible();
+  await expect(secondTab.getByText(email)).toBeVisible();
+  await page.getByRole('button', { name: 'Check session' }).click();
+  await expect(page.getByRole('status')).toContainText('Session expires');
+
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await secondTab.reload();
+  await expect(secondTab).toHaveURL(/\/login$/);
+  expect((await context.cookies()).some((cookie) => cookie.name.endsWith('dms-refresh'))).toBe(false);
+});

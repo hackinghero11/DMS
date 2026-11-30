@@ -1,0 +1,10 @@
+.org-page { max-width: 54rem; }
+.org-page nav { margin-bottom: 1rem; }
+.org-page section { margin-block: 1.25rem; }
+.org-inline { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-block: .5rem; }
+.org-inline input, .org-inline select { display: block; margin: .25rem 0 0; }
+.org-inline button { align-self: end; }
+.org-list { padding-left: 0; list-style: none; }
+.org-list > li { padding: .75rem; margin: .5rem 0; border: 1px solid #d7dce5; border-radius: .35rem; overflow-wrap: anywhere; }
+.org-list h3, .org-list p { margin-top: 0; }
+.org-page button[aria-pressed='true'] { outline: 2px solid #16456e; outline-offset: 2px; }

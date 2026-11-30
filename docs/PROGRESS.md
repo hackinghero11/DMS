@@ -1,0 +1,102 @@
+# Progress log
+
+## Sprint 3 · 29 November 2026
+
+**Status:** Implemented and verified locally. Sharing, version history, and automatic storage migration remain pending.
+
+The explorer provides private nested folders, breadcrumbs, upload progress, metadata, download, rename, move, delete, filename search, sorting, and pagination. Flyway V3 records metadata, provider, generated object key, and recovery state. The same API uses a named filesystem volume or MinIO. [Architecture and lifecycle](architecture.md#document-lifecycle) · [API contracts](api-contracts.md#sprint-3-folders-and-documents) · [Deployment guide](storage.md)
+
+### Verification
+
+| Check | Result |
+| --- | --- |
+| Java 21 Maven Wrapper `-Pintegration verify` | Build passed with 21 integration tests and three unit tests. The Windows symlink unit case skipped because link creation requires privileges. The Linux-container smoke test separately verified that the adapter refused a symbolic-link object and did not serve its target. |
+| MinIO `-Pintegration -Dit.test=DocumentFlowIT failsafe:integration-test failsafe:verify` | All six document integration tests passed with MinIO selected. Tests exercised private objects, streaming integrity, invalid files, owner and tenant scope, and provider failures. |
+| Flyway | Verified V2 to V3 using a database initialized by the packaged Sprint 2 app. V1 through V3 also applied to a separate empty database. |
+| Frontend `npm ci --offline` and `npm run build` | Passed. An initial TypeScript return-type error was corrected. Vite emitted its existing React Router directive warnings. |
+| Chromium `npm test` | All three flows passed against the named-volume backend and again against the MinIO-backed deployment. |
+| Storage switch and OpenAPI | The same backend read an earlier LOCAL file after a restart with S3 as the default. A new MinIO file round-tripped separately. Generated folder, breadcrumb, and document paths were verified. |
+
+The upstream MinIO registry returned HTTP 401 for both requested tags. The development image instead builds from the checksum-pinned official release binary. AWS S3 configuration is documented and was not exercised. Hosted CI execution remains unverified.
+
+### Known limits
+
+Upload checks cover signatures and valid UTF-8 text. Malware scanning, at-rest checksum scrubbing, and storage-wide orphan enumeration remain future work. The worker retries cleanup for files tracked by a reservation or deletion row.
+
+## Sprint 2 · 29 November 2026
+
+**Status:** Implemented and verified locally. Document management remains a later sprint.
+
+The organization module adds owner-led creation, expiring invitations, multiple memberships, route-based organization switching, paginated directories, and department and team management. Owner-only role changes and the final-owner guard run under the organization transaction lock. Member deactivation closes stale invitations and deactivates hierarchy assignments. Existing authentication routes retain their contracts. The bearer resolver recognizes only bearer-authenticated endpoints, so supplying a bearer header does not bypass the cookie routes' CSRF protection. [Organization role matrix and ER diagram](organizations.md) · [API contracts](api-contracts.md#sprint-2-organizations)
+
+### Verification
+
+| Check | Result |
+| --- | --- |
+| Docker Compose config and startup | Passed. Disposable PostgreSQL 18.7 and Redis 8.10.1 services became healthy. |
+| Java 21 Maven Wrapper `-Pintegration verify` | Passed. Two JWT unit tests, ten existing authentication integration tests, and five organization integration tests passed. |
+| Flyway V1 to V2 upgrade | Passed. The existing Sprint 1 JAR initialized V1. The Sprint 2 build applied V2 and verified both migration checksums on subsequent startup. |
+| Fresh Flyway install | Passed. The packaged Sprint 2 JAR applied V1 and V2 to a separate empty database. |
+| Frontend `npm ci --offline` and `npm run build` | Passed. Vite emitted the existing React Router directive warnings. |
+| Frontend `npm test` | Both Chromium flows passed. Covered Sprint 1 session restoration and the create, invite, join, switch, role change, department creation, and team creation flows. |
+| OpenAPI smoke check | Passed. Verified generated auth, organization, invitation acceptance, and nested team paths. |
+
+The first integration run exposed Spring Security's bearer CSRF exemption. The final suite verifies cookie-route CSRF enforcement even when a bearer header is supplied, and denial of organization writes without a bearer token. Organization tests also cover expiry, email binding, invitation replay, unauthorized roles, cross-organization IDs, assignment cascades, and concurrent last-owner protection. Hosted CI execution remains unverified.
+
+### Known limits
+
+Administrators deliver codes privately. Automated delivery and verified-email enrollment are pending. Organization events are recorded transactionally, with no read interface in Sprint 2.
+
+## Sprint 1 · 29 November 2026
+
+**Status:** Implemented and verified locally. Sprint 2 workspace functionality remains pending.
+
+The repository inspection found the Sprint 0 documents and no existing backend, frontend, or authentication code. The Sprint 1 request changed the runtime target to Java 21 and chose email/password registration and browser authentication. PostgreSQL stores accounts and refresh-token families through Flyway V1. Redis limits sign-in and registration attempts. The React client supports registration, sign-in, a protected dashboard, session restoration, and sign-out. See the [API contracts](api-contracts.md) and [security design](security.md) for the endpoint and concurrency details.
+
+### Builds and tests
+
+| Check | Result |
+| --- | --- |
+| `docker compose config --quiet` and `docker compose up -d --wait` | Passed for the isolated test project. PostgreSQL 18.7 and Redis 8.10.1 became healthy. |
+| `backend/mvnw.cmd --batch-mode --no-transfer-progress -Pintegration verify` | Passed on Microsoft OpenJDK 21.0.13.1 with Maven 3.9.11. Packaged the backend JAR. Two unit tests and ten HTTP integration tests passed against PostgreSQL and Redis. |
+| Flyway V1 | Applied to a freshly initialized database. Subsequent startup validated V1 without reapplying it. The tests confirmed the application role lacks access to the migration history schema. |
+| `npm ci --offline` and `npm run build` | Clean lockfile install and production build passed on Node 24.20.0 and npm 11.19.0. The first build exposed a Web Locks TypeScript typing issue, which was fixed. Vite emitted non-blocking React Router directive warnings. |
+| `npm test` | One Chromium test passed with the packaged backend. Covered registration, failed and successful login, dashboard protection, cookie restoration across tabs, session check, logout, and no browser storage credentials. |
+| Swagger/OpenAPI smoke check | Enabled docs for the smoke run and verified seven authentication routes, the required refresh CSRF header, and a successful Swagger UI response. |
+
+Backend coverage includes duplicate registration, invalid credentials, invalid and expired access tokens, hash-only refresh storage, rotation, reuse, concurrent refresh, logout, unauthorized requests, CSRF enforcement, request validation, and Redis throttling. The GitHub Actions workflow was added. Hosted execution was outside this local run.
+
+Markdown checks passed for ten files and 29 internal links. The isolated test containers, volume, and temporary credentials were removed after verification.
+
+### Known limits
+
+- Registration provides no email verification, MFA, or password recovery. The basic Redis rate limiter works per network peer and uses a shared quota behind a proxy unless trusted forwarding is configured.
+- One deployment signing key is active at a time. Expired session and refresh-token cleanup needs an operational retention policy. Concurrent replay revokes the session and can force a new sign-in, including in browsers without cross-tab Web Locks or after a lost refresh response.
+
+## Sprint 0 · 29 November 2026
+
+**Status:** Documentation complete. Application builds and tests are pending the project scaffold.
+
+The inspected working tree contained only `.git`. `master` had no commits and the index contained no tracked files. There was no application code, build manifest, Compose definition, or test suite. Sprint 0 added repository instructions and the engineering documents indexed in [docs/README.md](README.md).
+
+### Build and test attempts
+
+| Command | Observed result |
+| --- | --- |
+| `mvn.cmd --batch-mode --no-transfer-progress --offline verify` | Exit 1. Maven reported a missing `pom.xml` and stopped before compilation and tests. It also emitted `Access is denied.` |
+| `npm.cmd run build` | Failed with `ENOENT` for the repository `package.json`. The command used a temporary npm cache and an explicit repository prefix. |
+| `npm.cmd test` | Failed with `ENOENT` for the same manifest. No frontend tests ran. |
+| `docker compose config --quiet` | Exit 1. Compose reported that no configuration file was provided. Docker also warned that the sandbox could not read the user's Docker configuration. |
+| `docker compose build` | Exit 1 with the same missing Compose definition and configuration warning. No images were built. |
+
+Tool version probes reported Java and `javac` 26.0.1, Maven 3.10.0, Node 24.20.0, npm 11.19.0, Docker 29.9.2, and Docker Compose 5.6.1. These observations describe the local environment. Sprint 1 will pin the project's toolchain.
+
+### Documentation checks
+
+PowerShell checks passed for nine Markdown files, 25 internal links including two heading anchors, heading and fence structure, whitespace, shared version states, workspace roles and document grants, and uniqueness across 16 API operation rows. Git status and the file inventory showed only the new Markdown files.
+
+### Decisions and open items
+
+- The Sprint 0 design proposes workspace isolation, enterprise OIDC with server-side browser sessions, explicit document grants, private storage with quarantined uploads, and app-mediated downloads. These are design decisions pending implementation.
+- At Sprint 0 close, build and test entry points and the Java 26 support decision were pending. Sprint 1 superseded the earlier runtime and identity plans.
+- Workspace provisioning, scanner selection, storage provider compatibility, upload limits, idempotency, and production recovery decisions were deferred to later sprints.

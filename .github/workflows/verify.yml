@@ -1,0 +1,80 @@
+name: Verify DMS
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DMS_DB_USER: dms_app
+      DMS_MIGRATION_USER: dms_migrator
+      DMS_POSTGRES_PORT: 15432
+      DMS_REDIS_PORT: 16379
+      DMS_MINIO_PORT: 19000
+      DMS_MINIO_USER: dms_ci
+      DMS_DB_URL: jdbc:postgresql://127.0.0.1:15432/dms
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Start isolated dependencies
+        run: |
+          for key in DMS_DB_PASSWORD DMS_MIGRATION_PASSWORD DMS_REDIS_PASSWORD DMS_JWT_SIGNING_KEY DMS_MINIO_PASSWORD; do
+            value=$(openssl rand -base64 32)
+            printf '::add-mask::%s\n' "$value"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+            export "$key=$value"
+          done
+          docker compose config --quiet
+          docker compose up -d --wait
+      - name: Verify the backend
+        run: bash ./mvnw --batch-mode --no-transfer-progress -Pintegration verify
+        working-directory: backend
+      - name: Build the frontend
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Exercise authentication, organizations, and documents in Chromium
+        run: |
+          java -jar backend/target/dms-backend-0.1.0-SNAPSHOT.jar --spring.profiles.active=local > "$RUNNER_TEMP/dms-backend.log" 2>&1 &
+          backend_pid=$!
+          trap 'kill "$backend_pid" 2>/dev/null || true' EXIT
+          if ! curl --fail --silent --retry 20 --retry-all-errors --retry-delay 1 --max-time 2 http://127.0.0.1:8080/api/v1/auth/csrf > /dev/null; then
+            cat "$RUNNER_TEMP/dms-backend.log"
+            exit 1
+          fi
+          npm --prefix frontend test
+      - name: Start MinIO
+        run: docker compose -f compose.yaml -f compose.minio.yaml up -d --build --wait --wait-timeout 120 minio
+      - name: Verify the document contract against MinIO
+        working-directory: backend
+        env:
+          DMS_STORAGE_PROVIDER: S3
+          DMS_S3_ENABLED: 'true'
+          DMS_S3_PATH_STYLE: 'true'
+          DMS_S3_BUCKET: dms-ci
+          DMS_S3_ENDPOINT: http://127.0.0.1:19000
+        run: |
+          export AWS_ACCESS_KEY_ID="$DMS_MINIO_USER" AWS_SECRET_ACCESS_KEY="$DMS_MINIO_PASSWORD"
+          bash ./mvnw --batch-mode --no-transfer-progress -Pintegration -Dit.test=DocumentFlowIT failsafe:integration-test failsafe:verify
+      - name: Stop isolated dependencies
+        if: always()
+        run: |
+          if [[ -n "$DMS_MINIO_PASSWORD" ]]; then
+            docker compose -f compose.yaml -f compose.minio.yaml down --volumes
+          fi

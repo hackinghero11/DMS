@@ -1,0 +1,38 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_ADDRESS: 0.0.0.0
+      DMS_DB_URL: jdbc:postgresql://postgres:5432/${DMS_DB_NAME:-dms}
+      DMS_DB_USER: ${DMS_DB_USER:?Set DMS_DB_USER}
+      DMS_DB_PASSWORD: ${DMS_DB_PASSWORD:?Set DMS_DB_PASSWORD}
+      DMS_MIGRATION_USER: ${DMS_MIGRATION_USER:?Set DMS_MIGRATION_USER}
+      DMS_MIGRATION_PASSWORD: ${DMS_MIGRATION_PASSWORD:?Set DMS_MIGRATION_PASSWORD}
+      DMS_REDIS_HOST: redis
+      DMS_REDIS_PASSWORD: ${DMS_REDIS_PASSWORD:?Set DMS_REDIS_PASSWORD}
+      DMS_JWT_SIGNING_KEY: ${DMS_JWT_SIGNING_KEY:?Set DMS_JWT_SIGNING_KEY}
+      DMS_OPENAPI_ENABLED: ${DMS_OPENAPI_ENABLED:-false}
+      DMS_LOCAL_STORAGE_DIRECTORY: /var/lib/dms
+      DMS_STORAGE_PROVIDER: ${DMS_STORAGE_PROVIDER:-LOCAL}
+      DMS_S3_ENABLED: ${DMS_S3_ENABLED:-false}
+      DMS_S3_BUCKET: ${DMS_S3_BUCKET:-}
+      DMS_S3_ENDPOINT: ${DMS_S3_ENDPOINT:-}
+      DMS_S3_PATH_STYLE: ${DMS_S3_PATH_STYLE:-false}
+      DMS_MAX_UPLOAD_SIZE: ${DMS_MAX_UPLOAD_SIZE:-50MB}
+      DMS_MAX_REQUEST_SIZE: ${DMS_MAX_REQUEST_SIZE:-51MB}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    ports:
+      - "127.0.0.1:${DMS_BACKEND_PORT:-8080}:8080"
+    volumes:
+      - document-files:/var/lib/dms
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+volumes:
+  document-files:
