@@ -9,6 +9,7 @@ flowchart LR
     Browser[Browser] -->|HTTPS| Edge[Same-origin ingress and React assets]
     Edge -->|API routes| App[Spring Boot modular monolith]
     App -->|Identity, metadata and cleanup state| DB[(PostgreSQL)]
+    App -->|Verification and recovery messages| Mail[SMTP relay or local Mailpit]
     App -->|Rate limits| Redis[(Redis)]
     App -->|Files with provider LOCAL| Local[(Private mounted filesystem)]
     App -->|Files with provider S3| Cloud[(Private S3-compatible bucket)]
@@ -18,7 +19,7 @@ flowchart LR
 | --- | --- |
 | Identity | Owns email/password accounts, session creation and revocation, token issuance and validation, and the active authenticated principal. Implemented in Sprint 1. |
 | Organizations | Owns organizations and the identity hierarchy. Supplies scoped role and active membership checks. Implemented in Sprint 2. |
-| Documents | Owns folders, file metadata, owner-scoped catalog queries, and upload, download and deletion use cases. |
+| Documents | Owns folders, file metadata, grant-scoped catalog queries, immutable versions, sharing, downloads and archival. |
 | Storage | A common streaming interface routes each object's operations to the provider recorded in PostgreSQL. |
 | Audit | Organization and file mutations record durable events. Future read APIs expose authorized organization-scoped audit queries. |
 
@@ -31,8 +32,8 @@ flowchart LR
 ## Document lifecycle
 
 1. Check active organization membership and folder ownership. Stage a bounded upload on disk, validate the name and file type, and compute SHA-256. Reserve a row with the default provider and generated object key, then stream the staged bytes to that private provider.
-2. Recheck membership and the folder before publishing the row as `AVAILABLE`. Listings, search, metadata and download expose only the owner's available records. Download through the application with attachment headers and recheck scoped authorization every MiB.
-3. Delete by committing an immediately hidden `DELETING` row. Attempt physical object removal, then retry failures through the cleanup worker. The same worker cleans expired reservations and partial or abandoned writes using the recorded provider and key.
+2. Recheck membership and the folder before publishing the row as `AVAILABLE`. Version one references this payload. Additional versions recheck document edit access before publication. Listings, search, metadata and downloads resolve the current actor through the scoped document view. Download through the application with attachment headers and recheck scoped authorization every MiB.
+3. Archive by committing an immediately hidden `ARCHIVED` row and its event. All published versions retain their bytes. The same worker cleans expired reservations and partial or abandoned writes using the recorded provider and key.
 
 ```mermaid
 stateDiagram-v2
@@ -40,7 +41,8 @@ stateDiagram-v2
     UPLOADING --> AVAILABLE: write and reauthorize
     UPLOADING --> DELETING: failed write or publication
     UPLOADING --> DELETED: expired reservation cleaned
-    AVAILABLE --> DELETING: owner deletes
+    UPLOADING --> VERSION: additional version published
+    AVAILABLE --> ARCHIVED: owner archives
     DELETING --> DELETING: retry provider failure
     DELETING --> DELETED: object removed
 ```

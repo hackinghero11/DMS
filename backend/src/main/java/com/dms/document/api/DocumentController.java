@@ -5,6 +5,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
+import com.dms.document.application.DocumentModels.Version;
+import com.dms.document.application.DocumentModels.Permission;
+import com.dms.document.application.DocumentModels.Grant;
 import com.dms.document.application.DocumentModels.Folder;
 import com.dms.document.application.DocumentModels.Item;
 import com.dms.document.application.DocumentModels.Page;
@@ -38,7 +41,19 @@ class DocumentController {
     private static final int AUTHORIZATION_WINDOW = 1024 * 1024;
     private final Documents documents;
 
-    DocumentController(Documents documents) { this.documents = documents; }
+    private final com.dms.identity.application.Sessions sessions;
+
+    DocumentController(Documents documents, com.dms.identity.application.Sessions sessions) {
+        this.documents = documents;
+        this.sessions = sessions;
+    }
+
+    private void checkTransfer(ActiveSession session, Scope scope, UUID id) {
+        if (sessions.findActive(session.sessionId(),session.account().id()).isEmpty()) {
+            throw new com.dms.identity.application.AuthFailure(com.dms.identity.application.AuthFailure.Reason.INVALID_SESSION);
+        }
+        documents.checkDownload(scope,id);
+    }
 
     @GetMapping("/folders")
     Page<Folder> folders(@PathVariable UUID org, @AuthenticationPrincipal ActiveSession session,
@@ -122,16 +137,59 @@ class DocumentController {
         documents.delete(scope(org, session), id);
     }
 
-    @GetMapping("/documents/{id}/content")
+    @PostMapping(path="/documents/{id}/versions", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    Version add(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session,
+                @RequestHeader("Idempotency-Key") UUID key, @RequestPart("file") MultipartFile file) {
+        try (var stream=file.getInputStream()) {
+            return documents.uploadVersion(scope(org,session),id,key,file.getOriginalFilename(),stream);
+        } catch (IOException ex) { throw new StorageService.Unavailable(ex); }
+    }
+
+    @GetMapping("/documents/{id}/versions")
+    Page<Version> history(@PathVariable UUID org,@PathVariable UUID id,@AuthenticationPrincipal ActiveSession session,
+                          @RequestParam(defaultValue="25") @Min(1) @Max(100) int limit,
+                          @RequestParam(defaultValue="0") @Min(0) @Max(1_000_000) int offset) {
+        return documents.history(scope(org,session),id,limit,offset);
+    }
+
+    @GetMapping("/documents/{id}/versions/{version}")
+    Version version(@PathVariable UUID org,@PathVariable UUID id,@PathVariable UUID version,@AuthenticationPrincipal ActiveSession session) {
+        return documents.version(scope(org,session),id,version);
+    }
+
+    @GetMapping("/documents/{id}/grants")
+    Page<Grant> grants(@PathVariable UUID org,@PathVariable UUID id,@AuthenticationPrincipal ActiveSession session,
+                       @RequestParam(defaultValue="25") @Min(1) @Max(100) int limit,
+                       @RequestParam(defaultValue="0") @Min(0) @Max(1_000_000) int offset) {
+        return documents.grants(scope(org,session),id,limit,offset);
+    }
+
+    @PutMapping("/documents/{id}/grants/{user}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void grant(@PathVariable UUID org,@PathVariable UUID id,@PathVariable UUID user,@AuthenticationPrincipal ActiveSession session,
+               @Valid @RequestBody GrantBody body) {
+        documents.grant(scope(org,session),id,user,body.permission());
+    }
+
+    @DeleteMapping("/documents/{id}/grants/{user}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void revoke(@PathVariable UUID org,@PathVariable UUID id,@PathVariable UUID user,@AuthenticationPrincipal ActiveSession session) {
+        documents.grant(scope(org,session),id,user,null);
+    }
+
+    record GrantBody(@jakarta.validation.constraints.NotNull Permission permission) { }
+
+    @GetMapping({"/documents/{id}/content","/documents/{id}/versions/{version}/content"})
     void download(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session,
-                  HttpServletResponse response) {
+                  @PathVariable(required=false) UUID version, HttpServletResponse response) {
         Scope scope = scope(org, session);
-        var download = documents.download(scope, id);
+        var download = documents.download(scope, id, version);
         try (var object = download.content()) {
-            Item item = download.item();
+            var item = download;
             if (object.length() != item.sizeBytes()) throw new StorageService.Unavailable(null);
 
-            documents.checkDownload(scope, id);
+            checkTransfer(session,scope,id);
             response.setContentType(item.contentType());
             response.setContentLengthLong(item.sizeBytes());
             response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
@@ -142,7 +200,7 @@ class DocumentController {
             var output = response.getOutputStream();
             while (remaining > 0) {
                 if (remaining != item.sizeBytes() && (item.sizeBytes() - remaining) % AUTHORIZATION_WINDOW == 0) {
-                    documents.checkDownload(scope, id);
+                    checkTransfer(session,scope,id);
                 }
                 int count = object.stream().readNBytes(buffer, 0, (int) Math.min(remaining, buffer.length));
                 if (count == 0) throw new IOException("Stored object ended early");

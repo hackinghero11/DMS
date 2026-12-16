@@ -190,7 +190,7 @@ class AuthFlowIT {
 
     @Test
     void csrfIsRequiredForEveryAuthenticationMutation() throws Exception {
-        for (String path : List.of("/register", "/login", "/refresh", "/logout")) {
+        for (String path : List.of("/register", "/login", "/refresh", "/logout", "/verification/request", "/verification/confirm", "/password/request", "/password/reset")) {
             assertThat(post(path, null, null, null).statusCode()).isEqualTo(403);
         }
         var csrf = csrf();
@@ -216,6 +216,35 @@ class AuthFlowIT {
         assertThat(post("/register", csrf, null, "{").statusCode()).isEqualTo(400);
     }
 
+    @Test
+    void linksRequireMatchingPurposeExpiryAndSingleConsumption() throws Exception {
+        var csrf=csrf();
+        String email=newEmail(), password=newPassword();
+        assertThat(post("/register",csrf,null,credentials(email,password)).statusCode()).isEqualTo(204);
+        assertThat(post("/login",csrf,null,credentials(email,password)).statusCode()).isEqualTo(401);
+        String token=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(newPassword().getBytes(StandardCharsets.US_ASCII)));
+        byte[] hash=MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.US_ASCII));
+        jdbc.sql("""
+                UPDATE dms.account_links SET token_hash=:hash, deliver_after=NULL, expires_at=now()-interval '1 minute'
+                WHERE user_id=(SELECT id FROM dms.users WHERE email=:email) AND purpose='VERIFY'
+                """).param("hash",hash).param("email",email).update();
+        String body=json.writeValueAsString(Map.of("token",token,"password",password));
+        assertThat(post("/verification/confirm",csrf,null,body).statusCode()).isEqualTo(400);
+        jdbc.sql("UPDATE dms.account_links SET expires_at=now()+interval '1 minute' WHERE token_hash=:hash")
+                .param("hash",hash).update();
+        assertThat(post("/password/reset",csrf,null,body).statusCode()).isEqualTo(400);
+        try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            var a=pool.submit(() -> post("/verification/confirm",csrf,null,body).statusCode());
+            var b=pool.submit(() -> post("/verification/confirm",csrf,null,body).statusCode());
+            assertThat(List.of(a.get(),b.get())).containsExactlyInAnyOrder(204,400);
+        }
+        assertThat(login(email,password,csrf).statusCode()).isEqualTo(200);
+        for (String address:List.of(email,newEmail())) {
+            assertThat(post("/password/request",csrf,null,json.writeValueAsString(Map.of("email",address))).statusCode()).isEqualTo(204);
+        }
+    }
+
     private Csrf csrf() throws Exception {
         var response = get("/csrf", null);
         assertThat(response.statusCode()).isEqualTo(200);
@@ -224,6 +253,7 @@ class AuthFlowIT {
 
     private HttpResponse<String> register(String email, String password, Csrf csrf) throws Exception {
         var response = post("/register", csrf, null, credentials(email, password));
+        jdbc.sql("UPDATE dms.users SET email_verified_at=now() WHERE email=lower(:email)").param("email",email).update();
         assertThat(response.statusCode()).isEqualTo(204);
         return response;
     }

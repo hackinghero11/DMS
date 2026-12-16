@@ -87,7 +87,7 @@ class AuthController {
     @GetMapping("/me")
     @SecurityRequirement(name = "bearer")
     UserResponse me(@AuthenticationPrincipal ActiveSession principal) {
-        return new UserResponse(principal.account().id(), principal.account().email());
+        return new UserResponse(principal.account().id(), principal.account().email(),principal.emailVerified());
     }
 
     @GetMapping("/session")
@@ -125,7 +125,7 @@ class AuthController {
         @Override public String toString() { return "AccessResponse[redacted]"; }
     }
 
-    record UserResponse(UUID id, String email) { }
+    record UserResponse(UUID id, String email, boolean emailVerified) { }
 
     record SessionResponse(UUID userId, Instant createdAt, Instant expiresAt) { }
 }

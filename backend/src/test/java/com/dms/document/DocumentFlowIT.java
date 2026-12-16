@@ -113,7 +113,7 @@ class DocumentFlowIT {
         assertThat(content.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
         jsonCall("DELETE", item, owner, null, 204);
         jsonCall("GET", item + "/content", owner, null, 404);
-        assertThat(provider(object).exists(object.key())).isFalse();
+        assertThat(provider(object).exists(object.key())).isTrue();
         jsonCall("DELETE", org + "/folders/" + folder, owner, null, 204);
     }
 
@@ -249,7 +249,63 @@ class DocumentFlowIT {
         String item = path + "/" + file.path("id").asString();
         assertThat(send("GET", item + "/content", owner, null, null).body()).isEqualTo(bytes);
         jsonCall("DELETE", item, owner, null, 204);
-        assertThat(alternate.get().exists(old.key())).isFalse();
+        assertThat(alternate.get().exists(old.key())).isTrue();
+    }
+
+    @Test
+    void sharingHistoryReplayAndArchiveHonorTheDocumentBoundary() throws Exception {
+        var owner = account();
+        var reader = account();
+        var outsider = account();
+        String org = organization(owner);
+        String token = jsonCall("POST", org+"/invitations",owner,Map.of("email",reader.email()),201).path("token").asString();
+        jsonCall("POST","/api/v1/organizations/invitations/accept",reader,Map.of("token",token),200);
+        String folder = folder(owner,org,null,"Private folder");
+        byte[] first = "first".getBytes(StandardCharsets.UTF_8);
+        byte[] second = "second".getBytes(StandardCharsets.UTF_8);
+        String document = upload(owner,org+"/documents?folder="+folder,"report.txt","text/plain",first,201).path("id").asString();
+        String path = org+"/documents/"+document;
+        String grant = path+"/grants/"+reader.id();
+        String versions = path+"/versions";
+        jsonCall("GET",versions,reader,null,404);
+        jsonCall("PUT",path+"/grants/"+outsider.id(),owner,Map.of("permission","EDIT"),404);
+        jsonCall("PUT",grant,owner,Map.of("permission","READ"),204);
+        var visible = jsonCall("GET",org+"/documents?q=rep&limit=1",reader,null,200).path("items").get(0);
+        assertThat(visible.path("folderId").isNull()).isTrue();
+        assertThat(visible.path("permission").asString()).isEqualTo("READ");
+        jsonCall("GET",versions,reader,null,200);
+        upload(reader,versions,"update.txt","text/plain",second,404);
+        jsonCall("PUT",grant,reader,Map.of("permission","EDIT"),404);
+        jsonCall("PUT",path+"/name",reader,Map.of("name","x.txt"),404);
+        jsonCall("DELETE",path,reader,null,404);
+        jsonCall("PUT",grant,owner,Map.of("permission","EDIT"),204);
+        UUID key = UUID.randomUUID();
+        try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var a=pool.submit(() -> upload(reader,versions,"update.txt","text/plain",second,201,key));
+            var b=pool.submit(() -> upload(reader,versions,"update.txt","text/plain",second,201,key));
+            assertThat(a.get().path("id").asString()).isEqualTo(b.get().path("id").asString());
+            var c=pool.submit(() -> upload(owner,versions,"third.txt","text/plain",first,201));
+            var e=pool.submit(() -> upload(reader,versions,"fourth.txt","text/plain",second,201));
+            assertThat(List.of(c.get().path("versionNumber").asInt(),e.get().path("versionNumber").asInt()))
+                    .containsExactlyInAnyOrder(3,4);
+        }
+        upload(reader,versions,"update.txt","text/plain",first,409,key);
+        var history=jsonCall("GET",versions+"?limit=2",reader,null,200);
+        assertThat(history.path("items").get(0).path("versionNumber").asInt()).isEqualTo(4);
+        assertThat(history.path("nextOffset").asInt()).isEqualTo(2);
+        String original=versions+"/"+document+"/content";
+        assertThat(send("GET",original,reader,null,null).body()).isEqualTo(first);
+        jsonCall("DELETE",grant,owner,null,204);
+        jsonCall("GET",original,reader,null,404);
+        jsonCall("GET",versions,reader,null,404);
+        assertThat(jsonCall("GET",org+"/documents?q=rep",reader,null,200).path("items").size()).isZero();
+        jsonCall("PUT",grant,owner,Map.of("permission","READ"),204);
+        jsonCall("DELETE",org+"/members/"+reader.id(),owner,null,204);
+        jsonCall("GET",path,reader,null,404);
+        jsonCall("DELETE",path,owner,null,204);
+        jsonCall("GET",original,owner,null,404);
+        jsonCall("GET",versions,owner,null,404);
+        jsonCall("GET",path+"/grants",owner,null,404);
     }
 
     private void forceCleanup(String org) {
@@ -278,6 +334,7 @@ class DocumentFlowIT {
                 json.readTree(csrf.body()).path("token").asString());
         var body = Map.of("email", email, "password", UUID.randomUUID().toString());
         jsonCall("POST", "/api/v1/auth/register", anon, body, 204);
+        jdbc.sql("UPDATE dms.users SET email_verified_at=now() WHERE email=lower(:email)").param("email",email).update();
         String access = jsonCall("POST", "/api/v1/auth/login", anon, body, 200).path("accessToken").asString();
         var authorized = new Account(null, email, access, null, null);
         String id = jsonCall("GET", "/api/v1/auth/me", authorized, null, 200).path("id").asString();
@@ -297,13 +354,17 @@ class DocumentFlowIT {
     }
 
     private JsonNode upload(Account owner, String path, String filename, String mime, byte[] bytes, int status) throws Exception {
+        return upload(owner,path,filename,mime,bytes,status,UUID.randomUUID());
+    }
+
+    private JsonNode upload(Account owner, String path, String filename, String mime, byte[] bytes, int status, UUID key) throws Exception {
         String boundary = UUID.randomUUID().toString();
         var body = new ByteArrayOutputStream();
         body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + filename
                 + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         body.writeBytes(bytes);
         body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        var result = send("POST", path, owner, body.toByteArray(), "multipart/form-data; boundary=" + boundary);
+        var result = send("POST", path, owner, body.toByteArray(), "multipart/form-data; boundary=" + boundary, key);
         assertThat(result.statusCode()).as("upload %s", filename).isEqualTo(status);
         return json.readTree(result.body());
     }
@@ -315,7 +376,12 @@ class DocumentFlowIT {
     }
 
     private HttpResponse<byte[]> send(String method, String path, Account account, byte[] bytes, String contentType) throws Exception {
+        return send(method,path,account,bytes,contentType,null);
+    }
+
+    private HttpResponse<byte[]> send(String method,String path,Account account,byte[] bytes,String contentType,UUID key) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(20));
+        if (key!=null) request.header("Idempotency-Key",key.toString());
         if (account != null && account.access() != null) request.header("Authorization", "Bearer " + account.access());
         if (account != null && account.csrf() != null) request.header("X-CSRF-TOKEN", account.csrf()).header("Cookie", account.cookie());
         if (bytes != null) request.header("Content-Type", contentType);

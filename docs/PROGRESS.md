@@ -1,5 +1,24 @@
 # Progress log
 
+## Sprint 4 · 16 December 2026
+
+Implemented immutable file history, owner-managed READ and EDIT grants, revocation and archive. Files start private. Shared files appear at the recipient's root. An organization role alone grants no file access. The Folio redesign includes a responsive workspace, organization directory, explorer toolbar and account forms. New registrations use mailbox verification. Password reset consumes an expiring link and revokes all sessions. Pre-upgrade accounts keep access and need mailbox enrollment before recovery.
+
+| Verification | Observed result |
+| --- | --- |
+| Maven Wrapper `-B -ntp -Pintegration verify` | Passed. 23 PostgreSQL/Redis integration tests passed, including concurrent version publication, replay, authorized history and search, grant and membership revocation, archive, link purpose, expiry and concurrent consumption. Three unit cases passed and one Windows symlink case skipped. Host JDK 26 compiled with Java 21 release targeting. The Compose deployment runs the package on Java 21. |
+| MinIO `-Pintegration -Dit.test=DocumentFlowIT failsafe:integration-test failsafe:verify` | All seven document integration tests passed with S3-compatible storage selected. |
+| Flyway and upgrade | V1–V5 applied to an empty PostgreSQL database. A populated V3 fixture preserved the original object key, title and legacy login flag when migrated to V5. The running laptop database upgraded from Flyway V3 to V5. |
+| Frontend `npm run build` | TypeScript and Vite production build passed with React Router directive warnings. Desktop and 390px mobile sign-in screens were inspected. |
+| Chromium `npm test` | All four workflows passed on the final run. Tests covered emailed verification, reset, rejected replay in the same tab, session revocation and restoration across tabs, folder operations, historical downloads, read-only sharing, revocation and member administration at 390px. Earlier runs exposed same-tab fragment handling, CSRF rejection during cross-tab restoration and test interactions during navigation. Fixed the frontend behaviors and made the tests wait for the destination forms. |
+| SMTP and HTTP | Verification and password-reset messages reached Mailpit over SMTP. The app, proxied CSRF endpoint and development inbox returned HTTP 200 on the laptop. External SMTP, AWS deployment and hosted CI were outside this run. |
+
+The pre-upgrade dump was written to a temporary container path that Compose replaced. A post-upgrade custom-format database dump was saved on the PostgreSQL volume and its archive listing was validated. A full restore of that dump was outside this run. The existing document and database volumes were retained.
+
+[API contracts](api-contracts.md#sprint-4-versions-and-sharing) · [Database model](database.md#sprint-4-schema) · [Account email](security.md#account-email) · [SMTP configuration](../README.md#verification-emails-and-password-recovery)
+
+Sprint 5 remains pending, including malware scanning, the organization audit feed and release recovery drills.
+
 ## Sprint 3 · 29 November 2026
 
 **Status:** Implemented and verified locally. Sharing, version history, and automatic storage migration remain pending.

@@ -3,6 +3,14 @@ services:
     build: ./backend
     environment:
       SPRING_PROFILES_ACTIVE: local
+      DMS_SMTP_HOST: ${DMS_SMTP_HOST:-mailpit}
+      DMS_SMTP_PORT: ${DMS_SMTP_PORT:-1025}
+      DMS_SMTP_TLS: ${DMS_SMTP_TLS:-false}
+      DMS_SMTP_AUTH: ${DMS_SMTP_AUTH:-false}
+      DMS_SMTP_USER: ${DMS_SMTP_USER:-}
+      DMS_SMTP_PASSWORD: ${DMS_SMTP_PASSWORD:-}
+      DMS_MAIL_FROM: ${DMS_MAIL_FROM:-folio@localhost.test}
+      DMS_PUBLIC_ORIGIN: ${DMS_PUBLIC_ORIGIN:-http://127.0.0.1:5173}
       SERVER_ADDRESS: 0.0.0.0
       DMS_DB_URL: jdbc:postgresql://postgres:5432/${DMS_DB_NAME:-dms}
       DMS_DB_USER: ${DMS_DB_USER:?Set DMS_DB_USER}

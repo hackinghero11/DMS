@@ -30,7 +30,14 @@ public interface DocumentStore {
     boolean publish(Scope scope, UUID id, OffsetDateTime now);
     void updateDocument(Scope scope, UUID id, UUID folder, String name);
     void abandonUpload(Scope scope, UUID id, OffsetDateTime retryAt);
-    void deleteDocument(Scope scope, UUID id, OffsetDateTime retryAt);
+    void archive(Scope scope, UUID id);
+    void addVersion(Scope scope, UUID document, UUID object, UUID requestKey);
+    Optional<DocumentModels.Version> replay(Scope scope, UUID document, UUID key);
+    List<DocumentModels.Version> history(Scope scope, UUID document, int limit, int offset);
+    Optional<DocumentModels.Version> version(Scope scope, UUID document, UUID version);
+    Optional<FileLocation> versionFile(Scope scope, UUID document, UUID version);
+    void setGrant(Scope scope, UUID document, UUID recipient, DocumentModels.Permission permission);
+    List<DocumentModels.Grant> grants(Scope scope, UUID document, int limit, int offset);
     Optional<FileLocation> claimCleanup(OffsetDateTime now);
     Optional<FileLocation> claimDeletion(Scope scope, UUID id, OffsetDateTime now);
     void markCleanup(FileLocation object, boolean deleted, OffsetDateTime retryAt);

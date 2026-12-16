@@ -11,7 +11,11 @@ public final class DocumentModels {
     public record Folder(UUID id, UUID parentId, String name) { }
     public record Item(UUID id, UUID folderId, String filename, String originalFilename,
                        String contentType, long sizeBytes, String sha256,
-                       OffsetDateTime createdAt, OffsetDateTime modifiedAt, String status) { }
+                       OffsetDateTime createdAt, OffsetDateTime modifiedAt, String status, String permission) { }
+    public record Version(UUID id, int versionNumber, String filename, String contentType, long sizeBytes,
+                          String sha256, OffsetDateTime createdAt) { }
+    public enum Permission { READ, EDIT }
+    public record Grant(UUID userId, String email, Permission permission) { }
     public record Page<T>(List<T> items, Integer nextOffset) {
         public static <T> Page<T> from(List<T> items, int limit, int offset) {
             if (items.size() <= limit) return new Page<>(items, null);

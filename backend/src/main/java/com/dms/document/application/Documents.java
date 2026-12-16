@@ -106,7 +106,7 @@ public class Documents {
     @Transactional
     public Item rename(Scope scope, UUID id, String rawName) {
         authorize(scope, true);
-        Item previous = item(scope, id);
+        Item previous = ownedItem(scope, id);
         String name = UploadPayload.safeName(rawName);
         if (!UploadPayload.typeOf(name).equals(previous.contentType())) throw new Rejected(UNSUPPORTED);
         store.updateDocument(scope, id, previous.folderId(), name);
@@ -117,7 +117,7 @@ public class Documents {
     @Transactional
     public Item move(Scope scope, UUID id, UUID destination) {
         authorize(scope, true);
-        Item previous = item(scope, id);
+        Item previous = ownedItem(scope, id);
         requireFolder(scope, destination);
         store.updateDocument(scope, id, destination, previous.filename());
         event(scope, "DOCUMENT_MOVED", id);
@@ -125,18 +125,34 @@ public class Documents {
     }
 
     public Item upload(Scope scope, UUID folder, String filename, InputStream input) {
+        return upload(scope, folder, null, null, filename, input).item();
+    }
+
+    public Version uploadVersion(Scope scope, UUID document, UUID requestKey, String filename, InputStream input) {
+        return upload(scope, null, document, requestKey, filename, input).version();
+    }
+
+    private Publication upload(Scope scope, UUID folder, UUID parent, UUID key, String filename, InputStream input) {
         transactions.executeWithoutResult(tx -> {
             authorize(scope, false);
-            requireFolder(scope, folder);
+            if (parent != null) writable(scope, parent);
+            else requireFolder(scope, folder);
         });
         try (var payload = UploadPayload.stage(input, filename, settings.maxUploadSize().toBytes())) {
             var object = new FileLocation(scope.organization(), UUID.randomUUID(), storage.defaultProvider(), UUID.randomUUID());
-            transactions.executeWithoutResult(tx -> {
+            var prior = transactions.execute(tx -> {
                 authorize(scope, true);
-                requireFolder(scope, folder);
+                if (parent != null) {
+                    var current = writable(scope, parent);
+                    if (!current.contentType().equals(payload.contentType())) throw new Rejected(UNSUPPORTED);
+                    var replay = replay(scope, parent, key, payload);
+                    if (replay != null) return new Publication(current, replay);
+                } else requireFolder(scope, folder);
                 store.reserve(scope, object, folder, payload.filename(), payload.contentType(),
                         payload.size(), payload.sha256(), now().plusMinutes(15));
+                return null;
             });
+            if (prior != null) return prior;
             try {
                 transactions.executeWithoutResult(tx -> {
                     if (!store.lockUpload(scope, object.id(), now())) throw new Rejected(CONFLICT);
@@ -144,43 +160,102 @@ public class Documents {
                 });
                 return transactions.execute(tx -> {
                     authorize(scope, true);
-                    requireFolder(scope, folder);
-                    if (!store.publish(scope, object.id(), now())) throw new Rejected(CONFLICT);
-                    event(scope, "DOCUMENT_UPLOADED", object.id());
-                    return item(scope, object.id());
+                    UUID document = parent == null ? object.id() : parent;
+                    if (parent == null) {
+                        requireFolder(scope, folder);
+                        if (!store.publish(scope, document, now())) throw new Rejected(CONFLICT);
+                    } else {
+                        var current = writable(scope, parent);
+                        var replay = replay(scope, parent, key, payload);
+                        if (replay != null) {
+                            store.abandonUpload(scope, object.id(), now());
+                            return new Publication(current, replay);
+                        }
+                    }
+                    store.addVersion(scope, document, object.id(), key);
+                    event(scope, parent == null ? "DOCUMENT_UPLOADED" : "VERSION_ADDED", document);
+                    return new Publication(item(scope, document), findVersion(scope, document, object.id()));
                 });
             } catch (RuntimeException ex) {
                 try {
-                    // If the publication commit succeeded but its acknowledgement was lost, leave AVAILABLE intact.
-                    transactions.executeWithoutResult(tx ->
-                            store.abandonUpload(scope, object.id(), now().plusMinutes(5)));
-                } catch (RuntimeException cleanupFailure) {
-                    ex.addSuppressed(cleanupFailure);
-                }
+                    transactions.executeWithoutResult(tx -> store.abandonUpload(scope, object.id(), now().plusMinutes(5)));
+                } catch (RuntimeException cleanupFailure) { ex.addSuppressed(cleanupFailure); }
                 throw ex;
             }
         }
     }
 
-    public void delete(Scope scope, UUID id) {
-        FileLocation object = transactions.execute(tx -> {
-            authorize(scope, true);
-            FileLocation found = available(scope, id);
-            store.deleteDocument(scope, id, now());
-            event(scope, "DOCUMENT_DELETED", id);
-            return found;
-        });
-        storage.removeNow(scope, object);
+    private Version replay(Scope scope, UUID document, UUID key, UploadPayload payload) {
+        var version = store.replay(scope, document, key).orElse(null);
+        if (version != null && (!version.sha256().equals(payload.sha256()) || !version.filename().equals(payload.filename()))) {
+            throw new Rejected(CONFLICT);
+        }
+        return version;
     }
 
-    public Download download(Scope scope, UUID id) {
-        var authorized = transactions.execute(tx -> {
+    @Transactional
+    public void delete(Scope scope, UUID id) {
+        authorize(scope, true);
+        ownedItem(scope, id);
+        store.archive(scope, id);
+        event(scope, "DOCUMENT_ARCHIVED", id);
+    }
+
+    @Transactional
+    public Page<Version> history(Scope scope, UUID id, int limit, int offset) {
+        authorize(scope, false);
+        item(scope, id);
+        return Page.from(store.history(scope, id, limit+1, offset), limit, offset);
+    }
+
+    @Transactional
+    public Version version(Scope scope, UUID id, UUID version) {
+        authorize(scope, false);
+        return findVersion(scope,id,version);
+    }
+
+    private Version findVersion(Scope scope, UUID id, UUID version) {
+        return store.version(scope,id,version).orElseThrow(() -> new Rejected(HIDDEN));
+    }
+
+    @Transactional
+    public Page<Grant> grants(Scope scope, UUID id, int limit, int offset) {
+        authorize(scope, false);
+        ownedItem(scope, id);
+        return Page.from(store.grants(scope,id,limit+1,offset),limit,offset);
+    }
+
+    @Transactional
+    public void grant(Scope scope, UUID id, UUID user, Permission permission) {
+        authorize(scope, true);
+        ownedItem(scope, id);
+        store.setGrant(scope,id,user,permission);
+        event(scope,permission == null ? "DOCUMENT_GRANT_REVOKED" : "DOCUMENT_GRANT_SET",id);
+    }
+
+    private Item ownedItem(Scope scope, UUID id) {
+        var current = item(scope,id);
+        if (!current.permission().equals("OWNER")) throw new Rejected(HIDDEN);
+        return current;
+    }
+
+    private Item writable(Scope scope, UUID id) {
+        var current = item(scope,id);
+        if (current.permission().equals("READ")) throw new Rejected(HIDDEN);
+        return current;
+    }
+
+    public Download download(Scope scope, UUID id, UUID version) {
+        var request = transactions.execute(tx -> {
             authorize(scope, false);
-            var request = new DownloadRequest(item(scope, id), available(scope, id));
+            var current = item(scope, id);
             event(scope, "DOWNLOAD_AUTHORIZED", id);
-            return request;
+            if (version == null) return new DownloadRequest(current.filename(), current.contentType(), current.sizeBytes(), available(scope,id));
+            var selected = findVersion(scope,id,version);
+            var location = store.versionFile(scope,id,version).orElseThrow(() -> new Rejected(HIDDEN));
+            return new DownloadRequest(selected.filename(),selected.contentType(),selected.sizeBytes(),location);
         });
-        return new Download(authorized.item(), storage.open(authorized.object()));
+        return new Download(request.filename(),request.contentType(),request.sizeBytes(),storage.open(request.object()));
     }
 
     @Transactional
@@ -218,6 +293,7 @@ public class Documents {
 
     private OffsetDateTime now() { return OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC); }
 
-    public record Download(Item item, StorageService.Content content) { }
-    private record DownloadRequest(Item item, FileLocation object) { }
+    public record Download(String filename, String contentType, long sizeBytes, StorageService.Content content) { }
+    private record DownloadRequest(String filename, String contentType, long sizeBytes, FileLocation object) { }
+    private record Publication(Item item, Version version) { }
 }

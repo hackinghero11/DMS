@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
+      DMS_SMTP_TLS: 'false'
+      DMS_SMTP_PORT: 1025
       DMS_DB_USER: dms_app
       DMS_MIGRATION_USER: dms_migrator
       DMS_POSTGRES_PORT: 15432
@@ -50,6 +52,9 @@ jobs:
           npx playwright install --with-deps chromium
         working-directory: frontend
       - name: Exercise authentication, organizations, and documents in Chromium
+        env:
+          DMS_LOGIN_LIMIT: 100
+          DMS_REGISTRATION_LIMIT: 100
         run: |
           java -jar backend/target/dms-backend-0.1.0-SNAPSHOT.jar --spring.profiles.active=local > "$RUNNER_TEMP/dms-backend.log" 2>&1 &
           backend_pid=$!

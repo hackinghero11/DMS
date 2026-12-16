@@ -241,6 +241,7 @@ class PostgresOrganizations implements OrganizationStore {
         return jdbc.sql("""
                 UPDATE dms.organization_invitations i SET closed_at = :now
                 WHERE i.organization_id = :org AND i.token_hash = :hash AND i.email = :email
+                  AND EXISTS (SELECT 1 FROM dms.users recipient WHERE recipient.email=i.email AND recipient.email_verified_at IS NOT NULL AND recipient.enabled)
                   AND i.closed_at IS NULL AND i.expires_at > :now
                   AND EXISTS (SELECT 1 FROM dms.organization_memberships m JOIN dms.users u ON u.id = m.user_id
                               WHERE m.organization_id = i.organization_id AND m.user_id = i.invited_by

@@ -34,6 +34,14 @@ In a second shell, from the repository root run `cd frontend`, `npm ci`, and `np
 
 Set `DMS_OPENAPI_ENABLED=true` before starting the backend to enable [local Swagger UI](http://127.0.0.1:8080/swagger-ui.html) and `/v3/api-docs`. The generated docs are disabled by default.
 
+## Verification emails and password recovery
+
+Open the [local development inbox](http://127.0.0.1:8025) after registering. Open the verification link and enter your registration password, then sign in. Use **Forgot password?** on the sign-in page for recovery. If you already had a Sprint 3 account, select **My account → Verify account email** once to enable recovery. Mailpit captures local SMTP messages for all addresses. Anyone with access to this development inbox can read those messages. Keep its ports bound to loopback.
+
+For real delivery configure a transactional SMTP relay using environment-provided `DMS_SMTP_HOST`, `DMS_SMTP_PORT` (typically 587), `DMS_SMTP_AUTH=true`, `DMS_SMTP_TLS=true`, `DMS_SMTP_USER`, `DMS_SMTP_PASSWORD`, the provider-approved `DMS_MAIL_FROM` and your frontend's HTTPS `DMS_PUBLIC_ORIGIN` without a trailing slash. Recreate the backend after configuration changes. Use the secure application profile behind HTTPS for a deployment. Keep relay credentials out of source control.
+
+In **Organizations → My files**, owners can share with another member, revoke access, upload a version or archive a file. Shared files appear at the recipient's root. **Version history** includes downloads of each published revision.
+
 ## Verify
 
 - From `backend`, run `.\mvnw.cmd -Pintegration verify` with the Compose services running and the same environment loaded. This builds the executable JAR and runs unit and HTTP integration tests against PostgreSQL and Redis. The `verify` goal without the profile runs unit tests.

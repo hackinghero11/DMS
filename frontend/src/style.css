@@ -1,12 +1,69 @@
-:root { font: 1rem/1.5 system-ui, sans-serif; color: #172033; background: #f4f6f9; }
+:root { font: 16px/1.55 "DM Sans", "Segoe UI", sans-serif; color: #202f38; background: #f4f3ec; --ink: #203841; --teal: #17665e; --line: #d1d5cc; }
+* { box-sizing: border-box; }
 body { margin: 0; }
-main { box-sizing: border-box; max-width: 31rem; margin: 8vh auto; padding: 2rem; background: white; border: 1px solid #d7dce5; border-radius: .5rem; }
-h1 { margin: 0 0 1.25rem; font-size: 1.75rem; }
-label { display: block; font-weight: 600; }
-input { box-sizing: border-box; width: 100%; margin: .25rem 0 1rem; padding: .55rem; border: 1px solid #7d889a; border-radius: .25rem; font: inherit; }
-button { border: 0; border-radius: .25rem; padding: .6rem .9rem; background: #16456e; color: white; font: inherit; cursor: pointer; }
-button:disabled { opacity: .65; cursor: wait; }
-a { color: #16456e; }
-.hint { margin: -.4rem 0 1rem; color: #394860; }
-.actions { display: flex; flex-wrap: wrap; gap: .65rem; }
-[role='alert'] { color: #961c27; }
+.masthead { min-height: 66px; padding: .65rem max(5vw,calc((100vw - 76rem)/2)); display: flex; align-items: center; gap: 1.4rem; background: var(--ink); color: #faf7ec; }
+.wordmark { display: inline-flex; align-items: center; gap: .65rem; color: inherit; font: bold 2rem Georgia,serif; text-decoration: none; }
+.wordmark i { width: 23px; height: 28px; border: 2px solid #f3d992; border-radius: 2px 7px 2px 2px; box-shadow: -4px 4px 0 -1px var(--ink),-5px 5px 0 0 #f3d992; transform: rotate(-7deg); }
+.mast-label { border-left: 1px solid #77908f; padding-left: 1.4rem; color: #d2dfdb; font-size: .85rem; }
+.account-nav { margin-left: auto; color: white; font-size: .9rem; }
+main { max-width: 34rem; margin: clamp(2rem,7vh,5rem) auto; padding: clamp(1.25rem,4vw,3rem); background: #fffef9; border: 1px solid var(--line); border-top: 4px solid var(--teal); border-radius: .8rem; box-shadow: 0 8px 26px #1d36200a; }
+main.org-page { max-width: 74rem; }
+h1,h2,h3 { line-height: 1.15; }
+h1 { font: 500 clamp(2rem,5vw,3.6rem)/1.08 "DM Serif Text",Georgia,serif; letter-spacing: -.045em; margin: .5rem 0 1.25rem; overflow-wrap: anywhere; }
+h2 { font: 500 1.65rem/1.25 Georgia,serif; letter-spacing: -.025em; }
+label { display: block; font-weight: 600; font-size: .88rem; }
+input,select { color: var(--ink); background: white; border: 1px solid #9faea7; border-radius: .4rem; font: inherit; padding: .65rem .75rem; max-width: 100%; }
+input { width: 100%; margin: .25rem 0 1rem; }
+select { display: block; margin-top: .25rem; }
+button { background: var(--teal); color: white; border: 1px solid transparent; border-radius: .45rem; font: 600 .88rem/1.4 "Segoe UI",sans-serif; padding: .64rem .95rem; cursor: pointer; }
+button:hover:enabled { background: #104e48; }
+button:disabled { opacity: .55; }
+a { color: #165e56; text-underline-offset: .22em; }
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible { outline: 3px solid #bd791d; outline-offset: 3px; }
+.hint,.section-label { color: #475e61; font-size: .86rem; }
+.actions,.workspace-heading { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.workspace-heading { justify-content: space-between; gap: 2rem; padding-block: 1.2rem 2rem; }
+.workspace-tile { position: relative; display: flex; align-items: flex-end; isolation: isolate; overflow: hidden; min-height: 8rem; min-width: 15rem; padding: 1.15rem; border-radius: .6rem; background: #1e5953; color: #fff; font-size: 1.25rem; font-weight: 650; text-decoration: none; }
+.workspace-tile:hover { background: #154d47; }
+.workspace-tile span::after { content: " ↗"; }
+.paper-stack { position: absolute; z-index: -1; top: 18px; right: 15px; width: 62px; height: 82px; border-radius: 3px; background: repeating-linear-gradient(to bottom,transparent 0 8px,#d0c7a6 9px 10px) center/55% 58% no-repeat,#fff6d9; transform: rotate(13deg); box-shadow: -8px 6px 0 #dfb76b,-16px 12px 0 #ae9162; }
+.role-chip { display: inline-block; padding: .25rem .7rem; border-radius: 2rem; background: #e7eee3; color: #31594d; font-size: .8rem; }
+.org-page > nav a + a { margin-left: .75rem; }
+.org-page section { border-top: 1px solid var(--line); padding-top: .6rem; }
+.org-list > li { background: #f7f8f2; }
+.org-list .actions button,.org-list > li > button { color: var(--ink); background: white; border-color: var(--line); }
+.org-list .actions button:hover,.org-list > li > button:hover { color: white; }
+[role=alert] { color: #98382a; }
+.account-card form > button { width: 100%; }
+.directory-layout { display: grid; grid-template-columns: minmax(10rem, 15rem) minmax(0,1fr); gap: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.directory-nav { display: flex; align-self: start; flex-direction: column; gap: .3rem; }
+.directory-nav .section-label { padding: .7rem; }
+.directory-nav button { background: transparent; text-align: left; color: var(--ink); }
+.directory-nav button:hover:enabled,.directory-nav button[aria-pressed=true] { background: #dfece3; color: #194f47; outline: none; }
+.directory-layout > section { margin: 0; border: 0; padding: 0; }
+.directory-layout h2 { margin-top: .4rem; }
+.member-identity { display: flex; align-items: center; gap: .75rem; margin: .3rem 0 .6rem; }
+.member-identity p { margin: 0; }
+.avatar { flex: 0 0 2.5rem; height: 2.5rem; display: grid; place-items: center; background: #e8dec8; color: #604e31; border-radius: 50%; font: 600 .85rem "Segoe UI",sans-serif; }
+.section-label { font-size: .75rem; text-transform: uppercase; letter-spacing: .09em; font-weight: 650; }
+.org-list .role-chip { margin: .25rem .6rem; }
+.org-list > li > .actions { margin-top: .45rem; }
+@media(max-width: 52rem) { .directory-layout { display: block; } .directory-nav { flex-direction: row; flex-wrap: wrap; align-items: center; } }
+.explorer-toolbar,.explorer-create { display: flex; align-items: end; flex-wrap: wrap; gap: 1rem 2rem; margin-block: 1.2rem; }
+.explorer-toolbar .org-inline,.explorer-create .org-inline { margin: 0; }
+.explorer-create { padding: 1.1rem; background: #e9efe8; border-radius: .6rem; align-items: center; }
+.explorer-create label { min-width: 10rem; flex: 1; }
+.explorer-create input[type=file] { background: white; padding: .45rem; }
+.explorer-create input::file-selector-button { background: #edece4; border: 0; padding: .25rem .55rem; border-radius: .25rem; }
+.sign-in-layout { max-width: 54rem; display: grid; grid-template-columns: 38% 1fr; padding: 0; overflow: hidden; border-top: 1px solid var(--line); }
+.sign-in-form { padding: clamp(1.5rem,4vw,3.3rem); }
+.cover-art { position: relative; display: grid; place-items: center; background-color: #19584f; background-image: linear-gradient(90deg,#ffffff09 1px,transparent 1px),linear-gradient(#ffffff09 1px,transparent 1px); background-size: 26px 26px; overflow: hidden; }
+.cover-folder { position: relative; width: 63%; aspect-ratio: 1.25; border-radius: 5px; background: #ae7f40; transform: rotate(-10deg); box-shadow: -12px 18px 0 #173d3760; }
+.cover-folder::before { content: ''; position: absolute; top: -14px; width: 40%; height: 17px; background: #ae7f40; border-radius: 6px 8px 0 0; }
+.cover-folder i { position: absolute; bottom: 18%; left: 12%; width: 76%; height: 102%; padding: 15%; background: #f2e9cd; transform: rotate(6deg); box-shadow: 1px 1px 2px #584f4145; }
+.cover-folder i:nth-child(2) { transform: rotate(-5deg); background: #d9d6b9; }
+.cover-folder i:last-child { transform: rotate(13deg); background: repeating-linear-gradient(to bottom,transparent 0 9px,#d5d1b9 10px 11px) center/66% 64% no-repeat,#fff9e5; }
+.cover-folder::after { content: ''; position: absolute; inset: 35% -2% -2% 0; background: #dfb674; border-radius: 4px 9px 5px 5px; transform: skewX(-5deg); box-shadow: inset 0 2px #fae2a8; }
+@media(max-width: 42rem) { .sign-in-layout { display: block; } .cover-art { height: 5.5rem; } .cover-folder { width: 5rem; transform: translateY(1.3rem) rotate(-10deg); } }
+@media(max-width: 76rem) { main { width: calc(100% - 2rem); } }
+@media(max-width: 38rem) { .mast-label { display: none; } main { margin-block: 1rem; } .workspace-tile { width: 100%; } .workspace-heading { gap: 1rem; } .org-inline label { flex: 1 1 100%; } }

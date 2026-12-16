@@ -19,11 +19,13 @@ public class Accounts {
     private final RateLimiter rateLimiter;
     private final Sessions sessions;
     private final Clock clock;
+    private final AccountLinks links;
     private final String dummyHash;
 
     public Accounts(AuthStore store, PasswordEncoder passwords, RateLimiter rateLimiter,
-                    Sessions sessions, Clock clock) {
+                    Sessions sessions, Clock clock, AccountLinks links) {
         this.store = store;
+        this.links = links;
         this.passwords = passwords;
         this.rateLimiter = rateLimiter;
         this.sessions = sessions;
@@ -31,13 +33,15 @@ public class Accounts {
         this.dummyHash = passwords.encode(UUID.randomUUID().toString());
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public void register(String email, String password, String address) {
         rateLimiter.checkRegistration(address);
         validatePassword(password, 12);
         var account = new Account(UUID.randomUUID(), normalizeEmail(email));
-        store.insertAccount(account, passwords.encode(password), clock.instant());
+        if (store.insertAccount(account, passwords.encode(password), clock.instant())) links.queue(account.email(), AccountLinks.Purpose.VERIFY);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public SessionGrant login(String email, String password, String address, String currentRefresh) {
         rateLimiter.checkLogin(address);
         validatePassword(password, 1);
@@ -51,7 +55,7 @@ public class Accounts {
         return sessions.open(account.id(), currentRefresh);
     }
 
-    private static String normalizeEmail(String email) {
+    static String normalizeEmail(String email) {
         String normalized = email.toLowerCase(Locale.ROOT);
         if (!normalized.matches("[\\x21-\\x7E]{3,254}")) {
             throw new AuthFailure(Reason.INVALID_INPUT);

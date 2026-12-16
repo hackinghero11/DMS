@@ -6,7 +6,7 @@ Sprint 1 establishes email and password accounts and secure browser sessions. Th
 
 | ID | Requirement | Acceptance criteria |
 | --- | --- | --- |
-| R1 | Register, sign in, restore a browser session, and sign out. | A valid JWT and active database session identify an enabled account. Refresh rotates the browser credential. Replay and logout revoke that session, and a disabled account loses access on subsequent requests. Registration alone grants no future organization access. |
+| R1 | Register, verify email, recover a password, sign in, restore a browser session, and sign out. | A valid JWT and active database session identify an enabled account. Refresh rotates the browser credential. Replay and logout revoke that session, and a disabled account loses access on subsequent requests. Registration alone grants no future organization access. |
 | R2 | Create or join organizations and manage their identity hierarchy. | Users can switch among active memberships. Role checks protect invitations, memberships, departments and teams. Other organizations are hidden. |
 | R3 | Manage private folders and files. | Active organization members can manage, upload, filter and download their own files. Only validated available files can be downloaded. The same API operates on local storage and MinIO. |
 | R4 | Maintain version history and list or search by title. | Version numbers are unique and increment within a document. Released bytes are immutable. List, title search, and version queries apply active membership, document permissions, and visibility before pagination. |

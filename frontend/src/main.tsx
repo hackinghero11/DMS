@@ -5,6 +5,7 @@ import { BrowserRouter, Link, Navigate, Route, Routes, useLocation, useNavigate 
 import { currentSession, currentUser, login, logout, register, RequestError } from './auth-api';
 import type { User } from './auth-api';
 import { OrganizationForm, OrganizationHome, OrganizationDashboard } from './organizations';
+import { EmailAction } from './email-action';
 import { DocumentExplorer } from './documents';
 import './style.css';
 
@@ -30,7 +31,9 @@ function App() {
       <button onClick={() => void restore()}>Try again</button></main>;
   }
 
-  return <Routes>
+  return <><header className="masthead"><Link className="wordmark" to={auth.kind === 'active' ? '/dashboard' : '/login'}><i aria-hidden="true" />Folio</Link><span className="mast-label">Document workspace</span>{auth.kind === 'active' && <Link className="account-nav" to="/dashboard">My account</Link>}</header><Routes>
+    {(['forgot-password','resend-verification','verify-email','reset-password'] as const).map(mode =>
+      <Route key={mode} path={'/' + mode} element={<EmailAction key={mode} mode={mode} onReset={() => setAuth({kind:'anonymous'})} />} />)}
     <Route path="/login" element={auth.kind === 'active' ? <Navigate to="/dashboard" replace /> :
       <CredentialsPage key="login" mode="login" onLogin={(user) => setAuth({ kind: 'active', user })} />} />
     <Route path="/register" element={auth.kind === 'active' ? <Navigate to="/dashboard" replace /> :
@@ -44,7 +47,7 @@ function App() {
     <Route path="/organizations/:org" element={auth.kind === 'active' ? <OrganizationDashboard /> : <Navigate to="/login" replace />} />
     <Route path="/organizations/:org/files" element={auth.kind === 'active' ? <DocumentExplorer /> : <Navigate to="/login" replace />} />
     <Route path="*" element={<Navigate to={auth.kind === 'active' ? '/dashboard' : '/login'} replace />} />
-  </Routes>;
+  </Routes></>;
 }
 
 function CredentialsPage({ mode, onLogin }: { mode: 'login' | 'register'; onLogin: (user: User) => void }) {
@@ -76,9 +79,9 @@ function CredentialsPage({ mode, onLogin }: { mode: 'login' | 'register'; onLogi
     }
   }
 
-  return <main>
+  return <main className="account-card sign-in-layout"><div className="cover-art" aria-hidden="true"><div className="cover-folder"><i /><i /><i /></div></div><div className="sign-in-form">
     <h1>{creating ? 'Create an account' : 'Sign in'}</h1>
-    {!creating && location.state?.registered && <p role="status">Registration submitted. Sign in to continue.</p>}
+    {!creating && location.state?.registered && <p role="status">Registration submitted. Check your email and verify your address before signing in.</p>}
     <form onSubmit={(event) => void submit(event)}>
       <label htmlFor="email">Email</label>
       <input id="email" name="email" type="email" autoComplete="username" maxLength={254} required />
@@ -89,8 +92,9 @@ function CredentialsPage({ mode, onLogin }: { mode: 'login' | 'register'; onLogi
       {error && <p role="alert">{error}</p>}
       <button disabled={pending}>{pending ? 'Please wait…' : creating ? 'Register' : 'Sign in'}</button>
     </form>
+    {!creating && <div className="actions"><Link to="/forgot-password">Forgot password?</Link><Link to="/resend-verification">Resend verification</Link></div>}
     <p><Link to={creating ? '/login' : '/register'}>{creating ? 'Back to sign in' : 'Create an account'}</Link></p>
-  </main>;
+  </div></main>;
 }
 
 function Dashboard({ user, onLogout, onSessionChanged }: { user: User; onLogout: () => void; onSessionChanged: () => void }) {
@@ -121,7 +125,8 @@ function Dashboard({ user, onLogout, onSessionChanged }: { user: User; onLogout:
   return <main>
     <h1>Dashboard</h1>
     <p>Signed in as {user.email}</p>
-    <p><Link to="/organizations">Organizations</Link></p>
+    <Link className="workspace-tile" to="/organizations"><span>Organizations</span><i className="paper-stack" aria-hidden="true" /></Link>
+    <p>{user.emailVerified ? <span className="role-chip">Email verified</span> : <Link to="/resend-verification">Verify account email to enable password recovery</Link>}</p>
     {expiry && <p role="status">Session expires {expiry}.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="actions">

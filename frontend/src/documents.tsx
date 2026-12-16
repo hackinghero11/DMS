@@ -5,10 +5,10 @@ import { authorizedDownload, authorizedRequest, authorizedUpload, RequestError }
 
 type Folder = { id: string; parentId: string | null; name: string };
 type FileItem = { id: string; folderId: string | null; filename: string; originalFilename: string;
-  contentType: string; sizeBytes: number; sha256: string; createdAt: string; modifiedAt: string; status: string };
+  contentType: string; sizeBytes: number; sha256: string; createdAt: string; modifiedAt: string; status: string; permission: 'OWNER' | 'READ' | 'EDIT' };
 type Page<T> = { items: T[]; nextOffset: number | null };
-type Target = { id: string; name: string; kind: 'documents' | 'folders' };
-type Edit = { action: 'rename' | 'move' | 'metadata'; target: Target };
+type Target = { id: string; name: string; kind: 'documents' | 'folders'; permission?: FileItem['permission'] };
+type Edit = { action: 'rename' | 'move' | 'metadata' | 'versions' | 'sharing'; target: Target };
 const size = 25;
 
 function message(error: unknown) {
@@ -133,17 +133,21 @@ function Explorer({ org }: { org: string }) {
   }
 
   function actions(target: Target) {
+    const owner = target.kind === 'folders' || target.permission === 'OWNER';
+    const archive = target.kind === 'documents';
     return <div className="actions">
       {target.kind === 'documents' && <>
         <button disabled={pending} onClick={() => void change(() => saveFile(targetPath(target) + '/content', target.name),
           'Download requested.', false)}>Download</button>
         <button disabled={pending} onClick={() => setEdit({ action: 'metadata', target })}>Metadata</button>
+        <button disabled={pending} onClick={() => setEdit({ action: 'versions', target })}>Version history</button>
+        {owner && <button disabled={pending} onClick={() => setEdit({ action: 'sharing', target })}>Share</button>}
       </>}
-      <button disabled={pending} onClick={() => setEdit({ action: 'rename', target })}>Rename</button>
+      {owner && <><button disabled={pending} onClick={() => setEdit({ action: 'rename', target })}>Rename</button>
       <button disabled={pending} onClick={() => setEdit({ action: 'move', target })}>Move</button>
       <button disabled={pending} onClick={() => {
-        if (window.confirm('Delete ' + target.name + '?')) void change(() => authorizedRequest(targetPath(target), 'DELETE'), 'Deleted.');
-      }}>Delete</button>
+        if (window.confirm((archive ? 'Archive ' : 'Delete ') + target.name + '?')) void change(() => authorizedRequest(targetPath(target), 'DELETE'), archive ? 'Archived.' : 'Deleted.');
+      }}>{archive ? 'Archive' : 'Delete'}</button></>}
     </div>;
   }
 
@@ -156,7 +160,7 @@ function Explorer({ org }: { org: string }) {
         aria-current={crumb.id === folder ? 'location' : undefined} onClick={() => navigate(crumb.id)}>{crumb.name}</button>)}
     </nav>
     {breadcrumbError && <p role="alert">{breadcrumbError}</p>}
-    <form className="org-inline" onSubmit={event => { event.preventDefault(); setSearch(queryText.trim()); }}>
+    <div className="explorer-toolbar"><form className="org-inline" onSubmit={event => { event.preventDefault(); setSearch(queryText.trim()); }}>
       <label>Search filenames<input value={queryText} maxLength={200} onChange={event => setQueryText(event.target.value)} /></label>
       <button disabled={pending}>Search</button>
       {search && <button type="button" onClick={() => { setSearch(''); setQueryText(''); }}>Clear search</button>}
@@ -164,8 +168,8 @@ function Explorer({ org }: { org: string }) {
     <label>Sort documents<select value={sort} onChange={event => setSort(event.target.value)}>
       <option value="NAME">Filename</option><option value="NEWEST">Newest first</option>
       <option value="OLDEST">Oldest first</option><option value="SIZE">Largest first</option>
-    </select></label>
-    {crumbs && <>
+    </select></label></div>
+    {crumbs && <div className="explorer-create">
       <form className="org-inline" onSubmit={create}>
         <label>New folder name<input name="name" maxLength={200} required /></label>
         <button disabled={pending}>Create folder</button>
@@ -174,14 +178,14 @@ function Explorer({ org }: { org: string }) {
         <label>Choose a file<input name="file" type="file" accept=".pdf,.png,.jpg,.jpeg,.txt" required /></label>
         <button disabled={pending}>Upload</button>
       </form>
-    </>}
+    </div>}
     {progress !== undefined && <p role="status">
       <progress value={progress} max={100} aria-label="Upload progress" /> {progress === 100 ? 'Validating and storing…' : progress + '% uploaded'}
     </p>}
     {status && <p role="status">{status}</p>}
     {error && <p role="alert">{error}</p>}
     {edit && <section aria-label="File or folder action" key={edit.action + edit.target.id}>
-      <h2>{edit.action === 'metadata' ? 'Document metadata' : (edit.action === 'move' ? 'Move ' : 'Rename ') + edit.target.name}</h2>
+      <h2>{edit.action === 'versions' ? 'Version history' : edit.action === 'sharing' ? 'Share ' + edit.target.name : edit.action === 'metadata' ? 'Document metadata' : (edit.action === 'move' ? 'Move ' : 'Rename ') + edit.target.name}</h2>
       <button type="button" disabled={pending} onClick={() => setEdit(undefined)}>Close action</button>
       {edit.action === 'rename' && <form className="org-inline" onSubmit={event => {
         event.preventDefault();
@@ -194,6 +198,8 @@ function Explorer({ org }: { org: string }) {
       {edit.action === 'move' && <Destination base={base} target={edit.target} pending={pending} onMove={destination =>
         void change(() => authorizedRequest(targetPath(edit.target) + (edit.target.kind === 'folders' ? '/parent' : '/folder'),
           'PUT', { folderId: destination }), 'Moved.')} />}
+      {edit.action === 'versions' && <History path={targetPath(edit.target)} editable={edit.target.permission !== 'READ'} revision={revision} refresh={() => setRevision(n => n+1)} />}
+      {edit.action === 'sharing' && <Sharing base={base} path={targetPath(edit.target)} />}
       {edit.action === 'metadata' && <Metadata path={targetPath(edit.target)} />}
     </section>}
     {!search && <section aria-label="Folders">
@@ -210,11 +216,69 @@ function Explorer({ org }: { org: string }) {
       <Pager<FileItem> key={documentPath} path={documentPath} revision={revision}>{files =>
         <ul className="org-list">{files.map(file => <li key={file.id}>
           <strong>{file.filename}</strong> · {file.sizeBytes.toLocaleString()} bytes
-          {actions({ id: file.id, name: file.filename, kind: 'documents' })}
+          <span className="role-chip">{file.permission === 'OWNER' ? 'Owned by you' : file.permission === 'EDIT' ? 'Shared · Can edit' : 'Shared · Can read'}</span>
+          {actions({ id: file.id, name: file.filename, kind: 'documents', permission: file.permission })}
         </li>)}</ul>}
       </Pager>
     </section>
   </main>;
+}
+
+type Version = { id: string; versionNumber: number; filename: string; sizeBytes: number; createdAt: string };
+function History({ path, editable, revision, refresh }: { path: string; editable: boolean; revision: number; refresh: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [selection, setSelection] = useState<{file: File; key: string}>();
+  const [progress, setProgress] = useState(0);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selection) return;
+    const form = event.currentTarget;
+    setBusy(true); setError(''); setProgress(0);
+    try {
+      await authorizedUpload(path + '/versions', selection.file, setProgress, selection.key);
+      form.reset(); setSelection(undefined); refresh();
+    } catch (failure) { setError(message(failure)); } finally { setBusy(false); }
+  }
+  return <>{editable && <form onSubmit={submit} className="org-inline">
+    <label>New version file<input type="file" required accept=".txt,.pdf,.png,.jpg,.jpeg" disabled={busy} onChange={event => {
+      const file=event.target.files?.[0]; setSelection(file ? { file, key: crypto.randomUUID() } : undefined);
+    }} /></label><button disabled={busy || !selection}>Upload version</button>
+    {busy && <progress aria-label="Version upload progress" max={100} value={progress} />}
+  </form>}
+    {error && <p role="alert">{error}</p>}
+    <Pager<Version> path={path+'/versions'} revision={revision}>{versions => <ol className="org-list">{versions.map(v =>
+      <li key={v.id}><strong>Version {v.versionNumber}</strong> · {v.filename} · {new Date(v.createdAt).toLocaleString()}
+        <button onClick={() => void saveFile(path+'/versions/'+v.id+'/content',v.filename).catch(err => {
+          if (err?.name !== 'AbortError') setError(message(err));
+        })}>Download version {v.versionNumber}</button></li>)}</ol>}</Pager>
+  </>;
+}
+
+function Sharing({ base, path }: { base: string; path: string }) {
+  const [revision, setRevision] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [choosing, setChoosing] = useState(false);
+  const { data: me } = useResource<{id: string}>('/api/v1/auth/me');
+  async function change(user: string, permission?: string) {
+    setBusy(true); setError('');
+    try {
+      await authorizedRequest(path+'/grants/'+user, permission ? 'PUT' : 'DELETE', permission ? { permission } : undefined);
+      setRevision(n=>n+1); setChoosing(false);
+    } catch (failure) { setError(message(failure)); } finally { setBusy(false); }
+  }
+  return <><p>Read access includes downloads and history. Edit access also allows adding versions.</p>
+    {error && <p role="alert">{error}</p>}
+    <Pager<{userId:string; email:string; permission:string}> path={path+'/grants'} revision={revision}>{rows =>
+      <ul className="org-list">{rows.map(g => <li key={g.userId}>{g.email} · {g.permission}
+        <button disabled={busy} onClick={() => void change(g.userId)}>Revoke access</button></li>)}</ul>}</Pager>
+    <button aria-expanded={choosing} onClick={() => setChoosing(!choosing)}>Choose a member</button>
+    {choosing && me && <Pager<{userId:string; email:string}> path={base+'/members'} revision={revision}>{members =>
+      <ul className="org-list">{members.filter(m => m.userId !== me.id).map(m => <li key={m.userId}>{m.email}
+        <div className="actions">{['READ','EDIT'].map(p => <button key={p} disabled={busy}
+          onClick={() => void change(m.userId,p)}>Grant {p.toLowerCase()}</button>)}</div></li>)}</ul>}</Pager>}
+  </>;
 }
 
 function Destination({ base, target, pending, onMove }: {

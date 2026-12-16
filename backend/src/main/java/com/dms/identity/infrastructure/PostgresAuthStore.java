@@ -22,18 +22,18 @@ class PostgresAuthStore implements AuthStore {
     }
 
     @Override
-    public void insertAccount(Account account, String passwordHash, Instant now) {
-        jdbc.sql("""
+    public boolean insertAccount(Account account, String passwordHash, Instant now) {
+        return jdbc.sql("""
                 INSERT INTO dms.users (id, email, password_hash, created_at)
                 VALUES (:id, :email, :passwordHash, :now) ON CONFLICT (email) DO NOTHING
                 """)
                 .param("id", account.id()).param("email", account.email())
-                .param("passwordHash", passwordHash).param("now", timestamp(now)).update();
+                .param("passwordHash", passwordHash).param("now", timestamp(now)).update() == 1;
     }
 
     @Override
     public Optional<Credentials> credentials(String email) {
-        return jdbc.sql("SELECT id, email, password_hash, enabled FROM dms.users WHERE email = :email")
+        return jdbc.sql("SELECT id, email, password_hash, (enabled AND (legacy_login OR email_verified_at IS NOT NULL)) AS enabled FROM dms.users WHERE email = :email FOR UPDATE")
                 .param("email", email)
                 .query((rs, row) -> new Credentials(new Account(rs.getObject("id", UUID.class), rs.getString("email")),
                         rs.getString("password_hash"), rs.getBoolean("enabled"))).optional();
@@ -100,13 +100,13 @@ class PostgresAuthStore implements AuthStore {
     @Override
     public Optional<ActiveSession> findActiveSession(UUID sessionId, UUID userId, Instant now) {
         return jdbc.sql("""
-                SELECT s.user_id, s.created_at, s.expires_at, u.email
+                SELECT s.id, s.user_id, s.created_at, s.expires_at, u.email, u.email_verified_at IS NOT NULL AS verified
                 FROM dms.auth_sessions s JOIN dms.users u ON u.id = s.user_id
                 WHERE s.id = :sessionId AND u.id = :userId AND u.enabled AND s.revoked_at IS NULL AND s.expires_at > :now
                 """)
                 .param("sessionId", sessionId).param("userId", userId).param("now", timestamp(now))
                 .query((rs, row) -> new ActiveSession(new Account(rs.getObject("user_id", UUID.class),
-                        rs.getString("email")), instant(rs, "created_at"), instant(rs, "expires_at"))).optional();
+                        rs.getString("email")), instant(rs, "created_at"), instant(rs, "expires_at"), rs.getObject("id", UUID.class),rs.getBoolean("verified"))).optional();
     }
 
     private static OffsetDateTime timestamp(Instant instant) {

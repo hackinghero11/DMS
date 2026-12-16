@@ -15,7 +15,7 @@ import org.springframework.stereotype.Repository;
 class PostgresDocuments implements DocumentStore {
     private static final String OWNED = " organization_id = :org AND owner_id = :owner ";
     private static final String ITEM = """
-            id, folder_id, filename, original_filename, content_type, size_bytes, sha256, created_at, modified_at, status
+            id, folder_id, filename, original_filename, content_type, size_bytes, sha256, created_at, modified_at, status, permission
             """;
     private static final String LOCATION = "organization_id, id, storage_provider, storage_key";
 
@@ -108,15 +108,20 @@ class PostgresDocuments implements DocumentStore {
         owned("UPDATE dms.folders SET active = false WHERE @owned AND id = :id", scope).param("id", id).update();
     }
 
+    private JdbcClient.StatementSpec visible(String sql, Scope scope) {
+        return jdbc.sql(sql.replace("@visible", " dms.visible_documents WHERE organization_id=:org AND actor_id=:actor "))
+                .param("org",scope.organization()).param("actor",scope.owner());
+    }
+
     @Override
     public Optional<Item> document(Scope scope, UUID id) {
-        return owned("SELECT " + ITEM + " FROM dms.documents WHERE @owned AND id = :id AND status = 'AVAILABLE'", scope)
+        return visible("SELECT " + ITEM + " FROM @visible AND id=:id", scope)
                 .param("id", id).query(Item.class).optional();
     }
 
     @Override
     public Optional<FileLocation> availableFile(Scope scope, UUID id) {
-        return owned("SELECT " + LOCATION + " FROM dms.documents WHERE @owned AND id = :id AND status = 'AVAILABLE'", scope)
+        return visible("SELECT " + LOCATION + " FROM @visible AND id=:id", scope)
                 .param("id", id).query(FileLocation.class).optional();
     }
 
@@ -130,7 +135,7 @@ class PostgresDocuments implements DocumentStore {
             case OLDEST -> "created_at, id";
             case SIZE -> "size_bytes DESC, id";
         };
-        var query = owned("SELECT " + ITEM + " FROM dms.documents WHERE @owned AND status = 'AVAILABLE' AND "
+        var query = visible("SELECT " + ITEM + " FROM @visible AND "
                 + criteria + " ORDER BY " + order + " LIMIT :limit OFFSET :offset", scope)
                 .param("limit", limit).param("offset", offset);
         if (search.isEmpty()) query.param("folder", folder);
@@ -181,8 +186,93 @@ class PostgresDocuments implements DocumentStore {
     }
 
     @Override
-    public void deleteDocument(Scope scope, UUID id, OffsetDateTime retryAt) {
-        transitionToDeleting(scope, id, retryAt, "AVAILABLE");
+    public void archive(Scope scope, UUID id) {
+        owned("UPDATE dms.documents SET status='ARCHIVED',modified_at=now() WHERE @owned AND id=:id AND status='AVAILABLE'",scope)
+                .param("id",id).update();
+    }
+
+    private static final String VERSION_ROWS = """
+            FROM dms.document_versions v
+            JOIN dms.documents b ON b.organization_id=v.organization_id AND b.id=v.object_id
+            JOIN dms.visible_documents d ON d.organization_id=v.organization_id AND d.id=v.document_id
+            WHERE v.organization_id=:org AND v.document_id=:doc AND d.actor_id=:actor
+            """;
+    private static final String VERSION = """
+            SELECT v.object_id AS id,v.version_number,b.original_filename AS filename,b.content_type,b.size_bytes,b.sha256,v.created_at
+            """;
+
+    private JdbcClient.StatementSpec versionQuery(String sql, Scope scope, UUID document) {
+        return jdbc.sql(sql).param("org",scope.organization()).param("actor",scope.owner()).param("doc",document);
+    }
+
+    @Override
+    public Optional<Version> replay(Scope scope, UUID document, UUID key) {
+        return versionQuery(VERSION + VERSION_ROWS + " AND v.submitted_by=:actor AND v.request_key=:key",scope,document)
+                .param("key",key).query(Version.class).optional();
+    }
+
+    @Override
+    public void addVersion(Scope scope, UUID document, UUID object, UUID requestKey) {
+        if (!document.equals(object)) {
+            int changed = owned("""
+                    UPDATE dms.documents SET status='VERSION',cleanup_after=NULL
+                    WHERE @owned AND id=:object AND status='UPLOADING' AND cleanup_after>clock_timestamp()
+                    """,scope).param("object",object).update();
+            if (changed!=1) throw new Rejected(Failure.CONFLICT);
+            jdbc.sql("UPDATE dms.documents SET modified_at=now() WHERE organization_id=:org AND id=:doc")
+                    .param("org",scope.organization()).param("doc",document).update();
+        }
+        versionQuery("""
+                INSERT INTO dms.document_versions(organization_id,document_id,object_id,submitted_by,request_key,version_number)
+                SELECT :org,:doc,:object,:actor,:key,coalesce(max(version_number),0)+1 FROM dms.document_versions
+                WHERE organization_id=:org AND document_id=:doc
+                """,scope,document).param("object",object).param("key",requestKey).update();
+    }
+
+    @Override
+    public List<Version> history(Scope scope, UUID document, int limit, int offset) {
+        return versionQuery(VERSION + VERSION_ROWS + " ORDER BY v.version_number DESC LIMIT :limit OFFSET :offset",scope,document)
+                .param("limit",limit).param("offset",offset).query(Version.class).list();
+    }
+
+    @Override
+    public Optional<Version> version(Scope scope, UUID document, UUID version) {
+        return versionQuery(VERSION + VERSION_ROWS + " AND v.object_id=:version",scope,document)
+                .param("version",version).query(Version.class).optional();
+    }
+
+    @Override
+    public Optional<FileLocation> versionFile(Scope scope, UUID document, UUID version) {
+        return versionQuery("SELECT b.organization_id,b.id,b.storage_provider,b.storage_key " + VERSION_ROWS
+                + " AND v.object_id=:version",scope,document).param("version",version).query(FileLocation.class).optional();
+    }
+
+    @Override
+    public void setGrant(Scope scope, UUID document, UUID recipient, Permission permission) {
+        if (recipient.equals(scope.owner())) throw new Rejected(Failure.INVALID);
+        if (permission==null) {
+            jdbc.sql("UPDATE dms.document_grants SET permission=NULL WHERE organization_id=:org AND document_id=:doc AND user_id=:user")
+                    .param("org",scope.organization()).param("doc",document).param("user",recipient).update();
+            return;
+        }
+        int count=jdbc.sql("""
+                INSERT INTO dms.document_grants(organization_id,document_id,user_id,permission)
+                SELECT m.organization_id,:doc,m.user_id,:perm FROM dms.organization_memberships m JOIN dms.users u ON u.id=m.user_id
+                WHERE m.organization_id=:org AND m.user_id=:user AND m.active AND u.enabled
+                ON CONFLICT (organization_id,document_id,user_id) DO UPDATE SET permission=excluded.permission
+                """).param("org",scope.organization()).param("doc",document).param("user",recipient)
+                .param("perm",permission.name()).update();
+        if (count==0) throw new Rejected(Failure.HIDDEN);
+    }
+
+    @Override
+    public List<Grant> grants(Scope scope, UUID document, int limit, int offset) {
+        return jdbc.sql("""
+                SELECT g.user_id,u.email,g.permission FROM dms.document_grants g JOIN dms.users u ON u.id=g.user_id
+                WHERE g.organization_id=:org AND g.document_id=:doc AND g.permission IS NOT NULL AND u.enabled
+                ORDER BY g.user_id LIMIT :limit OFFSET :offset
+                """).param("org",scope.organization()).param("doc",document).param("limit",limit).param("offset",offset)
+                .query(Grant.class).list();
     }
 
     private void transitionToDeleting(Scope scope, UUID id, OffsetDateTime retryAt, String state) {

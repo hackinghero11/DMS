@@ -193,6 +193,7 @@ class OrganizationFlowIT {
                 json.readTree(csrf.body()).path("token").asString());
         var credentials = Map.of("email", email, "password", UUID.randomUUID().toString());
         read("POST", AUTH + "/register", client, credentials, 204);
+        jdbc.sql("UPDATE dms.users SET email_verified_at=now() WHERE email=lower(:email)").param("email",email).update();
         String access = read("POST", AUTH + "/login", client, credentials, 200).path("accessToken").asString();
         var authed = new Client(null, email, access, client.cookie(), client.csrf());
         String id = read("GET", AUTH + "/me", authed, null, 200).path("id").asString();

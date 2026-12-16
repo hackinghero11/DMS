@@ -8,7 +8,7 @@ Spring Security validates HS256 access JWTs, including the signature, issuer, au
 
 The browser keeps access tokens in memory. Refresh tokens contain 32 random bytes, are stored as SHA-256 hashes in PostgreSQL, and are delivered only in a host-only `HttpOnly`, `Secure`, `SameSite=Strict` `__Host-dms-refresh` cookie. Each login creates a session with a fixed seven-day lifetime by default. Signing in from a browser with an existing refresh cookie revokes that previous session. Each refresh consumes the presented token and issues a new one within the original lifetime.
 
-Use a single origin for the React app and API. Spring Security validates CSRF on cookie-authenticated mutations. The browser retrieves a masked token from `GET /api/v1/auth/csrf` and sends it in `X-CSRF-TOKEN`. The expected value is held in a separate host-only, `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Protected responses use `no-store`. The loopback `local` profile allows HTTP cookies and uses unprefixed names for them. For deployment, terminate TLS at the ingress, apply HSTS and restrictive security headers there, and serve `frontend/dist` with an SPA fallback for browser routes and an API proxy for `/api`. [Spring Security CSRF reference](https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html)
+Use a single origin for the React app and API. Spring Security validates CSRF on cookie-authenticated mutations. The browser retrieves a masked token from `GET /api/v1/auth/csrf` and sends it in `X-CSRF-TOKEN`. The expected value is held in a separate host-only, `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Protected responses use `no-store`. If a cookie-route POST receives a CSRF rejection, the browser fetches a fresh CSRF token and retries once. The security filter rejects that first attempt before the controller executes. The loopback `local` profile allows HTTP cookies and uses unprefixed names for them. For deployment, terminate TLS at the ingress, apply HSTS and restrictive security headers there, and serve `frontend/dist` with an SPA fallback for browser routes and an API proxy for `/api`. [Spring Security CSRF reference](https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html)
 
 Login and registration use independent atomic Redis counters with a fixed window per network peer. Defaults allow 10 attempts per minute per operation. A limited request receives `429` with `Retry-After`. When Redis is unavailable, these operations fail closed. Forwarded IP headers are ignored in the default configuration. Behind an ingress, the basic limiter shares the proxy's quota unless a trusted proxy configuration supplies the verified client address.
 
@@ -18,19 +18,25 @@ Both operations serialize on the PostgreSQL session row. For two requests using 
 
 ### Sprint 1 limits
 
-Registration has no email verification, MFA, or account recovery. Rate limiting is basic and per network peer. The signing configuration uses one active key. Expired session and token rows are retained until an operational cleanup policy is established. Consumed hashes are needed through the session lifetime to detect replay. Browsers without Web Locks can require sign-in again after simultaneous multi-tab refreshes.
+Sprint 4 adds email verification and password recovery. MFA remains pending. Rate limiting is basic and per network peer. The signing configuration uses one active key. Expired session and token rows are retained until an operational cleanup policy is established. Consumed hashes are needed through the session lifetime to detect replay. Browsers without Web Locks can require sign-in again after simultaneous multi-tab refreshes.
 
 ## Organization management
 
 See the [organization role matrix](organizations.md#administrative-permissions) for the implemented access checks. Roles are resolved from the database on every scoped request. Bearer credentials protect organization endpoints. Cookie-authenticated session routes enforce CSRF even if a bearer header is present.
 
-## Sprint 3 private files
+## Account email
 
-Folders and available documents are visible only to their recorded owner with active organization membership. OWNER and ADMIN organization roles carry no additional file access. Composite folder keys enforce organization and owner alignment. The API derives the actor from the bearer principal, authorizes before resolving storage, and applies the same private SQL predicates to searches and listings. Missing and inaccessible resources return the same 404.
+New registrations must confirm their mailbox and registration password before signing in. Existing Sprint 3 users retain their login and sessions. They must verify their mailbox before password recovery or acceptance of a new email-bound invitation. A never-activated new account may be claimed through a mailbox reset, which replaces the registration password. Every successful reset revokes all sessions and invalidates all account links.
+
+PostgreSQL stores a SHA-256 digest of a 256-bit random, purpose-bound token. Verification links last 24 hours and resets last 30 minutes from delivery. Link consumption, password updates and session revocations share a transaction. Login and confirmation lock the account row. The browser removes the token from the URL fragment, keeps it in memory and sends it only with the CSRF-protected confirmation. A fixed public origin controls links. The worker retries transient SMTP failures after one minute for up to 24 hours. Repeated requests for the same address and purpose have a one-minute cooldown. [OWASP password recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
+
+## Private folders and uploads
+
+Folders remain owner-private. Available documents start private and their owner can share them. OWNER and ADMIN organization roles carry no additional file access. Composite folder keys enforce organization and owner alignment. The API derives the actor from the bearer principal, authorizes before resolving storage, and applies the same private SQL predicates to searches and listings. Missing and inaccessible resources return the same 404.
 
 Names reject separators and control characters. Uploads are bounded, validate signatures or UTF-8 text, and compute SHA-256 during disk staging. Downloads use attachment headers, a validated media type, no-store, and no sniffing. Storage paths and object URLs are absent from the API. The [storage guide](storage.md#recovery-and-limits) describes validation and recovery boundaries.
 
-## Planned shared document authorization
+## Shared document authorization
 
 Every document access resolves the authenticated actor, active organization membership, document ownership or grant, and resource state. All document access requires active membership, including for owners and grant recipients. Organization roles have no implicit document permissions.
 
@@ -39,10 +45,10 @@ Every document access resolves the authenticated actor, active organization memb
 | Read active document metadata and available version history | Allow | Allow | Allow | Deny |
 | Download an available version of an active document | Allow | Allow | Allow | Deny |
 | Add a version to an active document | Allow | Allow | Deny | Deny |
-| Read pending, rejected, or failed version metadata | Allow | Only for versions they submitted while they retain `EDIT` | Deny | Deny |
+| Rename or move a document | Allow | Deny | Deny | Deny |
 | Grant or revoke document access or archive the document | Allow | Deny | Deny | Deny |
 
-Owners retain access to their active documents until membership or account suspension. Deactivation leaves the owner reference intact and may temporarily leave a document without an active owner. Ownership transfer and administrative document recovery require a separately designed and audited workflow. A document with no available version appears only to its active owner or an active `EDIT` recipient with an eligible submission. Archived documents are excluded from routine document reads and browsing.
+Owners retain access to their active documents until membership or account suspension. Deactivation leaves the owner reference intact and may temporarily leave a document without an active owner. Ownership transfer and administrative document recovery require a separately designed and audited workflow. Staging reservations are hidden from all clients. Archived documents are excluded from routine document reads and browsing.
 
 - Deny by default in HTTP security, application use cases, and queries. Authorize within the organization before fetching an object, and bind nested version IDs to the requested document. Use fresh PostgreSQL state for every decision that grants access. Run query predicates before pagination, aggregation, or search. Never use Redis as a permission authority.
 - Use `401` for a missing or invalid application session. Use the same generic `404` for missing and unauthorized organization or document targets. Use `403` for forbidden organization operations when membership already permits the caller to know that organization exists, and for CSRF rejection. Validate and report object-specific errors only after the caller is authorized for the target action.

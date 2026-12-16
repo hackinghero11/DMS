@@ -1,6 +1,6 @@
 const base = '/api/v1/auth';
 
-export type User = { id: string; email: string };
+export type User = { id: string; email: string; emailVerified: boolean };
 export type Session = { userId: string; createdAt: string; expiresAt: string };
 type Access = { accessToken: string; expiresAt: string };
 
@@ -39,7 +39,17 @@ async function csrfHeader(): Promise<string> {
   return token;
 }
 
-async function post(path: string, credentials?: { email: string; password: string }): Promise<Response> {
+async function post(path: string, credentials?: Record<string,string>): Promise<Response> {
+  try {
+    return await postWithCsrf(path, credentials);
+  } catch (error) {
+    // The security filter rejected the request before the controller could consume a credential.
+    if (!(error instanceof RequestError) || error.status !== 403) throw error;
+    return postWithCsrf(path, credentials);
+  }
+}
+
+async function postWithCsrf(path: string, credentials?: Record<string,string>): Promise<Response> {
   const headers = new Headers({ 'X-CSRF-TOKEN': await csrfHeader() });
   if (credentials) headers.set('Content-Type', 'application/json');
   return request(base + path, {
@@ -87,11 +97,12 @@ export function authorizedDownload(path: string): Promise<Response> {
   return withAccess(credential => request(path, { headers: { Authorization: `Bearer ${credential.accessToken}` } }));
 }
 
-export function authorizedUpload(path: string, file: File, onProgress: (percentage: number) => void): Promise<void> {
+export function authorizedUpload(path: string, file: File, onProgress: (percentage: number) => void, key?: string): Promise<void> {
   return withAccess(credential => new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', path);
     xhr.setRequestHeader('Authorization', `Bearer ${credential.accessToken}`);
+    if (key) xhr.setRequestHeader('Idempotency-Key', key);
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100));
     };
@@ -101,6 +112,12 @@ export function authorizedUpload(path: string, file: File, onProgress: (percenta
     form.set('file', file);
     xhr.send(form);
   }));
+}
+
+export function forgetAccess() { access = null; }
+
+export function accountLink(path: string, body: Record<string,string>) {
+  return cookieOperation(() => post(path, body));
 }
 
 export async function register(email: string, password: string): Promise<void> {

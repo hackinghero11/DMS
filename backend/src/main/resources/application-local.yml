@@ -3,3 +3,9 @@ server:
 dms:
   auth:
     cookie-secure: false
+spring:
+  mail:
+    port: ${DMS_SMTP_PORT:1025}
+    properties:
+      "[mail.smtp.starttls.enable]": ${DMS_SMTP_TLS:false}
+      "[mail.smtp.starttls.required]": ${DMS_SMTP_TLS:false}

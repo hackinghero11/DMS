@@ -9,7 +9,7 @@ The defaults are DMS_STORAGE_PROVIDER=LOCAL and DMS_LOCAL_STORAGE_ENABLED=true. 
 To run the API with a named Docker volume, package the backend JAR from the backend directory and start the following from the repository root with the credentials from local setup. The development overlay publishes the API on loopback port 8080 and mounts document-files at /var/lib/dms. Run Vite on the host as usual.
 
 ```powershell
-docker compose -f compose.yaml -f compose.backend.yaml up -d --build backend
+docker compose -f compose.yaml -f compose.backend.yaml up -d --build backend mailpit
 ```
 
 ## MinIO development deployment
@@ -39,7 +39,7 @@ Set DMS_STORAGE_PROVIDER=S3, DMS_S3_ENABLED=true, DMS_S3_BUCKET, and AWS_REGION.
 ## Recovery and limits
 
 - Uploads are staged on disk and validated before storage. The default cap is 50 MiB per file and 51 MiB per multipart request. Configure DMS_MAX_UPLOAD_SIZE and DMS_MAX_REQUEST_SIZE together and provision private writable staging space. Allowed types are PDF, PNG, JPEG and UTF-8 plain text. This sprint checks file signatures or text encoding and does not scan for malware.
-- PostgreSQL tracks uploads and pending deletion. The cleanup worker retries failed deletes and removes expired upload reservations. Recovery uses stored provider and key values. Leave DMS_STORAGE_CLEANUP_ENABLED enabled for normal operation. Neither provider is searched for arbitrary untracked files. A process crash can leave servlet or application temporary files that should be handled by the host's temporary-file retention policy.
+- Archived documents retain every published version in its recorded provider. PostgreSQL tracks uploads and pending cleanup of failed reservations. The cleanup worker retries failed deletes and removes expired upload reservations. Recovery uses stored provider and key values. Leave DMS_STORAGE_CLEANUP_ENABLED enabled for normal operation. Neither provider is searched for arbitrary untracked files. A process crash can leave servlet or application temporary files that should be handled by the host's temporary-file retention policy.
 - Downloads use authenticated attachments. Supporting browsers can stream directly to a chosen file. Other browsers use a bounded Blob fallback. The stored SHA-256 is computed during ingestion and downloads check object length. At-rest checksum scrubbing and automatic storage migration are future work.
 
 See the [API contract](api-contracts.md#sprint-3-folders-and-documents) and [architecture](architecture.md#document-lifecycle).

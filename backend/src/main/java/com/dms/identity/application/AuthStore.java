@@ -5,7 +5,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface AuthStore {
-    void insertAccount(Account account, String passwordHash, Instant now);
+    boolean insertAccount(Account account, String passwordHash, Instant now);
 
     Optional<Credentials> credentials(String email);
 
@@ -40,7 +40,7 @@ public interface AuthStore {
         }
     }
 
-    record ActiveSession(Account account, Instant createdAt, Instant expiresAt) { }
+    record ActiveSession(Account account, Instant createdAt, Instant expiresAt, UUID sessionId, boolean emailVerified) { }
 
     enum RevokeReason { LOGOUT, TOKEN_REUSE, REPLACED }
 }

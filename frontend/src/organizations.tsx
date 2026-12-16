@@ -129,17 +129,17 @@ function OrganizationView({ path }: { path: string }) {
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading organization…</p>}
     {data && <>
-      <h1>{data.name}</h1>
-      <p><Link to={'/organizations/' + data.id + '/files'}>My files</Link></p>
-      <p>Your role: {data.role}</p>
-      <div className="actions">
+      <div className="workspace-heading"><div><span className="section-label">Organization workspace</span><h1>{data.name}</h1><span className="role-chip">Your role: {data.role}</span></div>
+      <Link className="workspace-tile" to={'/organizations/' + data.id + '/files'}><span>My files</span><i className="paper-stack" aria-hidden="true" /></Link></div>
+      <div className="directory-layout"><nav className="directory-nav" aria-label="Organization directory">
+        <span className="section-label">Directory</span>
         <button aria-pressed={panel === 'members'} onClick={() => setPanel('members')}>Members</button>
         <button aria-pressed={panel === 'departments'} onClick={() => setPanel('departments')}>Departments and teams</button>
-      </div>
+      </nav>
       {panel === 'members'
         ? <Members path={path} role={data.role} revision={revision} reload={reload} />
         : <Units path={path + '/departments'} roster={path + '/members'} kind="Department"
-            canManage={data.role !== 'MEMBER'} />}
+            canManage={data.role !== 'MEMBER'} />}</div>
     </>}
   </main>;
 }
@@ -152,7 +152,7 @@ function Members({ path, role, revision, reload }: { path: string; role: Role; r
     {error && <p role="alert">{error}</p>}
     <ListPage<Member> path={path + '/members'} revision={revision} render={items => <ul className="org-list">
       {items.map(member => <li key={member.userId}>
-        <p>{member.email} · {member.role}</p>
+        <div className="member-identity"><span className="avatar" aria-hidden="true">{member.email.slice(0,2).toUpperCase()}</span><p>{member.email} · {member.role}</p></div>
         {role === 'OWNER' && <form className="org-inline" onSubmit={event => {
           event.preventDefault();
           const nextRole = new FormData(event.currentTarget).get('role');

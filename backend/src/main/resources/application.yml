@@ -1,6 +1,19 @@
 spring:
   application:
     name: dms
+  mail:
+    host: ${DMS_SMTP_HOST:127.0.0.1}
+    port: ${DMS_SMTP_PORT:587}
+    username: ${DMS_SMTP_USER:}
+    password: ${DMS_SMTP_PASSWORD:}
+    properties:
+      "[mail.smtp.auth]": ${DMS_SMTP_AUTH:false}
+      "[mail.smtp.starttls.enable]": ${DMS_SMTP_TLS:true}
+      "[mail.smtp.starttls.required]": ${DMS_SMTP_TLS:true}
+      "[mail.smtp.ssl.checkserveridentity]": true
+      "[mail.smtp.connectiontimeout]": 3000
+      "[mail.smtp.timeout]": 5000
+      "[mail.smtp.writetimeout]": 5000
   servlet:
     multipart:
       file-size-threshold: 0B
