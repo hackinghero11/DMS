@@ -23,6 +23,26 @@ flowchart LR
 | Storage | A common streaming interface routes each object's operations to the provider recorded in PostgreSQL. |
 | Audit | Organization and file mutations record durable events. Future read APIs expose authorized organization-scoped audit queries. |
 
+## MVP authorization path
+
+```mermaid
+flowchart TD
+    Client[Explorer and Shared with me] --> Session[Spring Security session]
+    Session --> Service[Documents use case]
+    Service --> Lock[Organizations membership and tenant lock]
+    Lock --> Policy[PostgreSQL resource_access]
+    ACL[Owner and direct ACLs] --> Policy
+    Groups[Live membership and assignment state] --> Policy
+    Policy --> Tree[Visible folders and projected ancestry]
+    Policy --> Docs[Visible documents and scoped versions]
+    Tree --> Page[Filter, sort and page visible rows]
+    Docs --> Page
+    Docs --> Stream[Private object stream with repeated checks]
+    Policy --> Mutation[Authorized change and audit event in one transaction]
+```
+
+The directory defines who belongs to a principal. The document module determines what that principal can do. Neither the JWT nor Redis carries document entitlements. Reads take a shared organization lock, mutations take an exclusive row lock, and both recheck membership after acquiring it. The ACL function binds the tenant and actor, evaluates current grants and projects only visible edges. Restricted ancestors have no placeholder, name, identifier or depth in the API. See the [security matrix](security.md#resource-authorization) and [schema](database.md#sprint-4-schema).
+
 ## Layers and transactions
 
 - Organize packages by module first. Within a module, use an API adapter that maps HTTP DTOs, an application layer that coordinates use cases and transactions, a domain layer that holds policies and invariants, and infrastructure adapters for persistence and external services. Use Bean Validation for boundary constraints and enforce business invariants at the use case or domain boundary.
@@ -31,8 +51,8 @@ flowchart LR
 
 ## Document lifecycle
 
-1. Check active organization membership and folder ownership. Stage a bounded upload on disk, validate the name and file type, and compute SHA-256. Reserve a row with the default provider and generated object key, then stream the staged bytes to that private provider.
-2. Recheck membership and the folder before publishing the row as `AVAILABLE`. Version one references this payload. Additional versions recheck document edit access before publication. Listings, search, metadata and downloads resolve the current actor through the scoped document view. Download through the application with attachment headers and recheck scoped authorization every MiB.
+1. Check active organization membership and folder write access. Stage a bounded upload on disk, validate the name and file type, and compute SHA-256. Reserve a row with the default provider and generated object key, then stream the staged bytes to that private provider.
+2. Recheck membership and the folder before publishing the row as `AVAILABLE`. Version one references this payload. Additional versions recheck document edit access before publication. Listings, search, metadata and downloads resolve the current actor through the scoped SQL functions. Download through the application with attachment headers and recheck scoped authorization every MiB.
 3. Archive by committing an immediately hidden `ARCHIVED` row and its event. All published versions retain their bytes. The same worker cleans expired reservations and partial or abandoned writes using the recorded provider and key.
 
 ```mermaid

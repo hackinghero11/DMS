@@ -13,7 +13,7 @@ import com.dms.document.application.DocumentModels.Sort;
 
 public interface DocumentStore {
     Optional<Folder> folder(Scope scope, UUID id);
-    List<Folder> folders(Scope scope, UUID parent, int limit, int offset);
+    List<Folder> folders(Scope scope, UUID parent, boolean shared, int limit, int offset);
     List<Folder> breadcrumbs(Scope scope, UUID folder);
     int subtreeHeight(Scope scope, UUID root);
     void insertFolder(Scope scope, UUID id, UUID parent, String name);
@@ -23,7 +23,7 @@ public interface DocumentStore {
 
     Optional<Item> document(Scope scope, UUID id);
     Optional<FileLocation> availableFile(Scope scope, UUID id);
-    List<Item> documents(Scope scope, UUID folder, String search, Sort sort, int limit, int offset);
+    List<Item> documents(Scope scope, UUID folder, String search, Sort sort, boolean shared, int limit, int offset);
     void reserve(Scope scope, FileLocation object, UUID folder, String filename,
                  String type, long size, String checksum, OffsetDateTime deadline);
     boolean lockUpload(Scope scope, UUID id, OffsetDateTime now);
@@ -36,8 +36,12 @@ public interface DocumentStore {
     List<DocumentModels.Version> history(Scope scope, UUID document, int limit, int offset);
     Optional<DocumentModels.Version> version(Scope scope, UUID document, UUID version);
     Optional<FileLocation> versionFile(Scope scope, UUID document, UUID version);
-    void setGrant(Scope scope, UUID document, UUID recipient, DocumentModels.Permission permission);
-    List<DocumentModels.Grant> grants(Scope scope, UUID document, int limit, int offset);
+    Optional<DocumentModels.Access> access(Scope scope, DocumentModels.Resource kind, UUID id);
+    void setGrant(Scope scope, DocumentModels.Resource kind, UUID id, DocumentModels.Subject type,
+                  UUID subject, int rights, boolean owner);
+    List<DocumentModels.Grant> grants(Scope scope, DocumentModels.Resource kind, UUID id,
+                                     boolean owner, boolean legacy, int limit, int offset);
+    void renameDocument(Scope scope, UUID id, String name);
     Optional<FileLocation> claimCleanup(OffsetDateTime now);
     Optional<FileLocation> claimDeletion(Scope scope, UUID id, OffsetDateTime now);
     void markCleanup(FileLocation object, boolean deleted, OffsetDateTime retryAt);

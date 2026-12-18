@@ -45,12 +45,12 @@ Paths below are relative to `/api/v1/organizations`. All routes require a bearer
 
 ## Sprint 3 folders and documents
 
-All paths below are relative to `/api/v1/organizations/{organizationId}` and require a bearer JWT. All operations require active membership. Sprint 4 extends file visibility through the grants described below. Folders remain owner-private. Root is represented by a null folder ID, or by omitting the folder query parameter.
+All paths below are relative to `/api/v1/organizations/{organizationId}` and require a bearer JWT. All operations require active membership. Sprint 4 extends file visibility through the grants described below. The same policy covers folders. Root is represented by a null folder ID, or by omitting the folder query parameter.
 
 | Method and path | Request and response |
 | --- | --- |
 | GET /folders | Optional `folder` lists child folders at that location. Returns a page. |
-| GET /folders/breadcrumbs | Optional `folder` returns the path from the topmost folder to the selected folder. Root returns an empty array. |
+| GET /folders/breadcrumbs | Optional `folder` returns the path from the topmost visible folder to the selected folder. Root returns an empty array. |
 | POST /folders | Body `{ name, parentId }`. Returns `201` and the folder. |
 | PUT /folders/{id}/name | Body `{ name }`. Returns the renamed folder. |
 | PUT /folders/{id}/parent | Body `{ folderId }`. Returns the moved folder. Use null for root. |
@@ -82,19 +82,36 @@ All four POST routes under `/api/v1/auth` require the CSRF cookie and header. Va
 
 Successful confirmations return `204`. An invalid, expired, consumed or wrong-purpose link returns `400`. Both requests and confirmations are rate limited. A GET of an email link opens the form. Only an explicit POST consumes a token.
 
+## Sprint 4 permissions and discovery
+
+Use bearer authentication under `/api/v1/organizations/{org}`. Substitute `documents` or `folders` for `{kind}`. A valid but unknown, inaccessible, inactive or wrong-tenant resource returns the same generic `404`. An invalid session returns `401`. Malformed UUIDs, unknown enum values and invalid request bodies return `400`.
+
+| Method and path | Contract |
+| --- | --- |
+| GET /folders/{id} | Current visible folder metadata. |
+| GET /folders?shared=true | Non-owned visible folders at the projected root. Supply `folder` for children. |
+| GET /documents?shared=true | Non-owned visible documents at that location. A nonblank `q` searches across visible shared documents. Normal sort and paging apply. |
+| GET /{kind}/{id}/permissions | Owner, SHARE or MANAGE_PERMISSIONS. Direct assignments only. Returns `items`, `nextOffset` and the actor’s `delegable` rights for a user. Rows contain `subjectType, subjectId, label, permissions, editable, delegated` and compatibility fields `userId, email, permission`. |
+| PUT /{kind}/{id}/permissions/{type}/{subject} | Add or replace one direct grant. Send JSON such as `{"permissions":["WRITE","READ"]}`. One to five distinct permissions. READ is implicit. Returns `204`. |
+| DELETE /{kind}/{id}/permissions/{type}/{subject} | Revoke an editable direct grant. Returns `204` even if already absent. Other applicable sources remain. |
+
+Types are USER (member user ID), TEAM (team ID), DEPARTMENT (department ID), and ORGANIZATION (the route’s organization ID). Use the paged organization directory for selectors. Group grants allow READ, WRITE and DELETE. Only owners can give SHARE or MANAGE_PERMISSIONS and only to individuals. See [permission rules](security.md#resource-authorization) for delegation and replacement behavior. A manager attempting to add themselves to a group via the directory receives `403`.
+
+Folder and file DTOs add `owned` and `permissions` for effective access. The compatibility field `permission` summarizes access as OWNER, EDIT (can add versions) or READ. Use the array for new actions. A resource whose parent is hidden has a null parent or folder ID and appears at the visible root. The default lists include owned and shared items. No total or suggestions are returned. Moves and subfolder creation require ownership. File uploads into a shared folder require WRITE and belong to the folder owner. Rename requires WRITE and a visible parent for a non-owner renaming a folder. Deletion requires DELETE.
+
 ## Sprint 4 versions and sharing
 
-Paths below are relative to `/api/v1/organizations/{org}/documents/{id}`. The existing explorer routes, offset paging, file types and size limits still apply. File metadata adds the actor's `permission` of `OWNER`, `EDIT` or `READ`. Shared files appear at the recipient's root and in filename search. Their folder ID is null. Current content uses the latest published version. Owner-only rename and move affect the document title and placement.
+Paths below are relative to `/api/v1/organizations/{org}/documents/{id}`. File content resolves to the most recent published version. All version routes require current document visibility.
 
 | Method and path | Request and success response |
 | --- | --- |
 | GET /versions | Page of available versions, newest version number first. |
 | GET /versions/{v} | Version metadata with `id, versionNumber, filename, contentType, sizeBytes, sha256, createdAt`. |
 | GET /versions/{v}/content | Authorized attachment of that exact historical version. |
-| POST /versions | Owner or EDIT. Multipart `file`, required UUID `Idempotency-Key`. Returns `201` and the published version. Use a file of the document's existing detected type. |
-| GET /grants | Owner-only page of active grants with `userId, email, permission`. |
+| POST /versions | Owner, WRITE or legacy EDIT. Multipart `file`, required UUID `Idempotency-Key`. Returns `201` and the published version. Use a file of the document's existing detected type. |
+| GET /grants | Owner-only compatibility page of direct user grants with `userId, email, permission`. |
 | PUT /grants/{user} | Owner-only `{permission:"READ" or "EDIT"}`. Sets access for another active, enabled organization member. Returns `204`. |
 | DELETE /grants/{user} | Owner-only revocation. Returns `204`, including an already absent grant. |
-| DELETE (document path) | Owner archival of the document and its entire history. Returns `204`. Subsequent reads and mutations return `404`. |
+| DELETE (document path) | DELETE authorization archives the document and its entire history. Returns `204`. Subsequent reads and mutations return `404`. |
 
 A version retry with the same actor, document, request key, filename and checksum returns the original version after reauthorization. A different payload for an accepted key returns `409`. Key bindings last for the retained version. Synchronous publication preserves the Sprint 3 multipart contract. Initial uploads continue to return `201`. Malware scan jobs and the audit feed belong to Sprint 5.

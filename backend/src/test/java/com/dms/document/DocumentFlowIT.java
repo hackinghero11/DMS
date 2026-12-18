@@ -308,6 +308,238 @@ class DocumentFlowIT {
         jsonCall("GET",path+"/grants",owner,null,404);
     }
 
+    private Account join(Account owner, String org) throws Exception {
+        var member = account();
+        String token = jsonCall("POST", org + "/invitations", owner, Map.of("email", member.email()), 201).path("token").asString();
+        jsonCall("POST", "/api/v1/organizations/invitations/accept", member, Map.of("token", token), 200);
+        return member;
+    }
+
+    private String file(Account owner, String org, String parent, String name) throws Exception {
+        String path = org + "/documents";
+        var item = upload(owner, path + (parent == null ? "" : "?folder=" + parent),
+                name, "text/plain", "confidential".getBytes(StandardCharsets.UTF_8), 201);
+        return path + "/" + item.path("id").asString();
+    }
+
+    private void grant(Account actor, String assignment, int status, String... permissions) throws Exception {
+        jsonCall("PUT", assignment, actor, Map.of("permissions", permissions), status);
+    }
+
+    @Test
+    void hiddenRowsCannotBeProbedByAdminsThroughPagingSearchVersionsOrMutations() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var admin = join(owner, org);
+        jsonCall("PUT", org + "/members/" + admin.id() + "/role", owner, Map.of("role","ADMIN"), 204);
+        String hidden = folder(owner, org, null, "A classified");
+        String visible = folder(owner, org, hidden, "B public");
+        String privateFolder = org + "/folders/" + hidden;
+        String path = file(owner, org, hidden, "alpha.txt");
+        String version = jsonCall("GET", path + "/versions", owner, null, 200).path("items").get(0).path("id").asString();
+        String shared = file(owner, org, hidden, "omega.txt");
+        grant(owner, shared + "/permissions/USER/" + admin.id(), 204, "READ");
+        grant(owner, org + "/folders/" + visible + "/permissions/USER/" + admin.id(), 204, "READ");
+        for (var probe : List.of(path, path + "/content", path + "/versions", path + "/versions/" + version,
+                path + "/versions/" + version + "/content", path + "/permissions", shared + "/permissions",
+                shared + "/versions/" + version + "/content", privateFolder, privateFolder + "/permissions",
+                org + "/folders?folder=" + hidden, org + "/documents?folder=" + hidden,
+                org + "/folders/breadcrumbs?folder=" + hidden)) {
+            var denied = jsonCall("GET", probe, admin, null, 404);
+            assertThat(denied.toString()).doesNotContain(hidden, "classified", "alpha.txt", version);
+        }
+        jsonCall("DELETE", privateFolder, admin, null, 404);
+        jsonCall("PUT", privateFolder + "/name", admin, Map.of("name","new"), 404);
+        jsonCall("PUT", privateFolder + "/parent", admin, Map.of("folderId",visible), 404);
+        jsonCall("PUT", shared + "/name", admin, Map.of("name","new.txt"), 404);
+        jsonCall("DELETE", shared, admin, null, 404);
+        grant(admin, shared + "/permissions/USER/" + admin.id(), 404, "MANAGE_PERMISSIONS");
+        grant(admin, privateFolder + "/permissions/ORGANIZATION/" + orgId(org), 404, "READ");
+        for (var suffix : List.of("/folders?shared=true", "/documents?shared=true", "/documents?q=txt&sort=SIZE",
+                "/documents?q=txt&sort=NEWEST", "/documents?q=txt&sort=NAME")) {
+            var page = jsonCall("GET", org + suffix + "&limit=1", admin, null, 200);
+            assertThat(page.path("items").size()).isOne();
+            assertThat(page.path("nextOffset").isNull()).isTrue();
+            assertThat(page.toString()).doesNotContain(hidden, "classified", "alpha.txt", "rights", "storageKey");
+            assertThat(jsonCall("GET",org + suffix + "&offset=1",admin,null,200).path("items").size()).isZero();
+        }
+        assertThat(jsonCall("GET",org + "/documents?q=alpha",admin,null,200).path("items").size()).isZero();
+        var crumbs = jsonCall("GET",org + "/folders/breadcrumbs?folder=" + visible,admin,null,200);
+        assertThat(crumbs.size()).isOne();
+        assertThat(crumbs.toString()).doesNotContain(hidden,"classified");
+        assertThat(crumbs.get(0).path("parentId").isNull()).isTrue();
+        assertThat(jsonCall("GET",shared,admin,null,200).path("folderId").isNull()).isTrue();
+    }
+
+    @Test
+    void subtreeMovesRecalculateInheritedRightsAndPreserveOnlyDirectShares() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var writer = join(owner, org);
+        String root = folder(owner, org, null, "Shared");
+        String hidden = folder(owner, org, null, "Secret");
+        String child = folder(owner, org, root, "Child");
+        String nested = org + "/folders/" + child;
+        String path = file(owner, org, child, "inherited.txt");
+        String assignment = org + "/folders/" + root + "/permissions/USER/" + writer.id();
+        grant(owner, assignment, 204, "WRITE","SHARE");
+        var meta = jsonCall("GET",path,writer,null,200);
+        assertThat(meta.path("permissions").toString()).contains("READ","WRITE").doesNotContain("SHARE");
+        assertThat(meta.path("owned").asBoolean()).isFalse();
+        jsonCall("GET",nested + "/permissions",writer,null,404);
+        jsonCall("PUT",nested + "/name",writer,Map.of("name","Edited"),200);
+        jsonCall("PUT",path + "/name",writer,Map.of("name","edited.txt"),200);
+        jsonCall("PUT",path + "/folder",writer,Map.of("folderId",root),404);
+        jsonCall("PUT",nested + "/parent",writer,Map.of("folderId",root),404);
+        String personal = file(writer,org,null,"personal.txt");
+        jsonCall("PUT",personal + "/folder",writer,Map.of("folderId",root),404);
+        String added = file(writer,org,child,"new.txt");
+        assertThat(jsonCall("GET",added,owner,null,200).path("owned").asBoolean()).isTrue();
+        jsonCall("POST",org + "/folders",writer,Map.of("parentId",child,"name","Probe"),404);
+        String empty = folder(owner,org,child,"Nested");
+        jsonCall("DELETE",org + "/folders/" + empty,writer,null,404);
+        grant(owner, assignment, 204, "WRITE","DELETE");
+        jsonCall("DELETE",org + "/folders/" + empty,writer,null,204);
+        jsonCall("DELETE",nested,writer,null,409);
+        jsonCall("DELETE",added,writer,null,204);
+        jsonCall("PUT",nested + "/parent",owner,Map.of("folderId",hidden),200);
+        jsonCall("GET",path + "/content",writer,null,404);
+        jsonCall("GET",nested,writer,null,404);
+        grant(owner,path + "/permissions/USER/" + writer.id(),204,"READ");
+        jsonCall("PUT",path + "/folder",owner,Map.of("folderId",root),200);
+        jsonCall("PUT",path + "/name",writer,Map.of("name","moved.txt"),200);
+        jsonCall("PUT",path + "/folder",owner,Map.of("folderId",hidden),200);
+        jsonCall("PUT",path + "/name",writer,Map.of("name","denied.txt"),404);
+        assertThat(jsonCall("GET",path,writer,null,200).path("folderId").isNull()).isTrue();
+        jsonCall("DELETE",path + "/permissions/USER/" + writer.id(),owner,null,204);
+        jsonCall("GET",path,writer,null,404);
+    }
+
+    @Test
+    void groupAndTenantMembershipAreLiveAndNeverCrossOrganizations() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var member = join(owner, org);
+        String second = organization(owner);
+        String dep = org + "/departments/" + jsonCall("POST",org + "/departments",owner,Map.of("name","Finance"),201).path("id").asString();
+        String team = dep + "/teams/" + jsonCall("POST",dep + "/teams",owner,Map.of("name","Risk"),201).path("id").asString();
+        String root = folder(owner,org,null,"Reports");
+        String path = file(owner,org,root,"report.txt");
+        String acl = org + "/folders/" + root + "/permissions/";
+        String other = file(owner,second,null,"other.txt");
+        String otherAcl = other + "/permissions/";
+        grant(owner,otherAcl + "TEAM/" + orgId(team),404,"READ");
+        grant(owner,otherAcl + "DEPARTMENT/" + orgId(dep),404,"READ");
+        grant(owner,otherAcl + "ORGANIZATION/" + orgId(org),404,"READ");
+        grant(owner,otherAcl + "USER/" + member.id(),404,"READ");
+        grant(owner,acl.replace(org,second) + "ORGANIZATION/" + orgId(second),404,"READ");
+        jsonCall("GET",path.replace(org,second) + "/content",owner,null,404);
+        grant(owner,acl + "TEAM/" + orgId(team),400,"SHARE");
+        grant(owner,acl + "TEAM/" + orgId(team),204,"WRITE");
+        grant(owner,acl + "DEPARTMENT/" + orgId(dep),204,"READ");
+        jsonCall("GET",path,member,null,404);
+        String assignment = "/members/" + member.id();
+        jsonCall("PUT",dep + "/members/" + owner.id(),owner,Map.of("active",true),403);
+        jsonCall("PUT",dep + assignment,owner,Map.of("active",true),204);
+        jsonCall("GET",path,member,null,200);
+        jsonCall("PUT",path + "/name",member,Map.of("name","fail.txt"),404);
+        jsonCall("PUT",team + assignment,owner,Map.of("active",true),204);
+        jsonCall("PUT",path + "/name",member,Map.of("name","ok.txt"),200);
+        jsonCall("PUT",team + assignment,owner,Map.of("active",false),204);
+        jsonCall("PUT",path + "/name",member,Map.of("name","fail.txt"),404);
+        jsonCall("GET",path,member,null,200);
+        jsonCall("PUT",team + assignment,owner,Map.of("active",true),204);
+        jsonCall("PUT",dep + assignment,owner,Map.of("active",false),204);
+        jsonCall("GET",path + "/content",member,null,404);
+        grant(owner,acl + "ORGANIZATION/" + orgId(org),204,"READ");
+        assertThat(send("GET",path + "/content",member,null,null).statusCode()).isEqualTo(200);
+        jsonCall("GET",other,member,null,404);
+        var events = jdbc.sql("""
+                SELECT action FROM dms.organization_events WHERE organization_id=:org AND actor_id=:actor AND subject_id=:file
+                """).param("org",orgId(org)).param("actor",UUID.fromString(member.id())).param("file",orgId(path))
+                .query(String.class).list();
+        assertThat(events).containsExactlyInAnyOrder("DOCUMENT_RENAMED","DOWNLOAD_AUTHORIZED");
+        var grants = jsonCall("GET",org + "/folders/" + root + "/permissions",owner,null,200);
+        assertThat(grants.path("items").size()).isEqualTo(3);
+        assertThat(grants.toString()).contains("Finance","Risk","ORGANIZATION");
+        jsonCall("DELETE",org + assignment,owner,null,204);
+        jsonCall("GET",path,member,null,404);
+    }
+
+    @Test
+    void delegatesCannotLaunderInheritedRightsOrReplaceAnotherGrant() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var delegate = join(owner,org);
+        var reader = join(owner,org);
+        var peer = join(owner,org);
+        String root = folder(owner,org,null,"Shared");
+        String path = file(owner,org,root,"memo.txt");
+        String acl = path + "/permissions";
+        String direct = acl + "/USER/" + delegate.id();
+        String target = acl + "/USER/" + reader.id();
+        String protectedGrant = acl + "/USER/" + peer.id();
+        grant(owner,direct,204,"SHARE");
+        grant(owner,protectedGrant,204,"READ");
+        grant(delegate,target,404,"WRITE");
+        grant(delegate,target,404,"SHARE");
+        grant(delegate,target,204,"READ");
+        grant(delegate,protectedGrant,404,"READ");
+        jsonCall("DELETE",protectedGrant,delegate,null,404);
+        grant(delegate,acl + "/ORGANIZATION/" + orgId(org),404,"READ");
+        jsonCall("GET",path,reader,null,200);
+        var grants = jsonCall("GET",acl,delegate,null,200);
+        assertThat(grants.path("items").size()).isEqualTo(3);
+        assertThat(grants.toString()).contains("\"editable\":true","\"editable\":false").doesNotContain("issuerId");
+        grant(owner,direct,204,"MANAGE_PERMISSIONS","WRITE");
+        jsonCall("GET",path,reader,null,404);
+        grant(owner,org + "/folders/" + root + "/permissions/USER/" + delegate.id(),204,"DELETE");
+        grant(delegate,target,404,"DELETE");
+        grant(delegate,target,404,"MANAGE_PERMISSIONS");
+        grant(delegate,target,204,"WRITE");
+        jsonCall("PUT",path + "/name",reader,Map.of("name","authorized.txt"),200);
+        grant(delegate,target,204,"READ");
+        jsonCall("PUT",path + "/name",reader,Map.of("name","blocked.txt"),404);
+        jsonCall("DELETE",org + "/members/" + delegate.id(),owner,null,204);
+        jsonCall("GET",path + "/content",reader,null,404);
+        jsonCall("GET",path,peer,null,200);
+    }
+
+    @Test
+    void concurrentRevocationAndDelegationNeverLeaveOrphanAuthority() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var delegate = join(owner,org);
+        var reader = join(owner,org);
+        String path = file(owner,org,null,"race.txt");
+        String direct = path + "/permissions/USER/" + delegate.id();
+        String target = path + "/permissions/USER/" + reader.id();
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 3; round++) {
+                grant(owner,direct,204,"SHARE");
+                var start = new java.util.concurrent.CyclicBarrier(2);
+                var revoke = pool.submit(() -> {
+                    start.await();
+                    return send("DELETE",direct,owner,null,null).statusCode();
+                });
+                var issue = pool.submit(() -> {
+                    start.await();
+                    return send("PUT",target,delegate,json.writeValueAsBytes(Map.of("permissions",List.of("READ"))),
+                            "application/json").statusCode();
+                });
+                assertThat(revoke.get()).isEqualTo(204);
+                assertThat(issue.get()).isIn(204,404);
+                jsonCall("GET",path + "/content",reader,null,404);
+                assertThat(jsonCall("GET",path + "/permissions",owner,null,200).path("items").size()).isZero();
+            }
+            assertThat(jdbc.sql("""
+                    SELECT count(*) FROM dms.organization_events
+                    WHERE organization_id=:org AND actor_id=:actor AND subject_id=:file AND action='DOCUMENT_GRANT_REVOKED'
+                    """).param("org",orgId(org)).param("actor",UUID.fromString(owner.id())).param("file",orgId(path))
+                    .query(Integer.class).single()).isEqualTo(3);
+        }
+    }
+
     private void forceCleanup(String org) {
         jdbc.sql("UPDATE dms.documents SET cleanup_after = CURRENT_TIMESTAMP WHERE organization_id = :org")
                 .param("org", orgId(org)).update();

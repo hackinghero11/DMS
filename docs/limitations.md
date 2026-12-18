@@ -1,0 +1,11 @@
+# MVP known limitations
+
+The MVP supports authenticated, internal collaboration. Evaluate these boundaries before handling sensitive production data.
+
+- **Sharing scope.** Additive grants have no deny exceptions, expiration or public links. READ covers all versions. A shared folder exposes current and future descendants. Moving a subtree can broaden access. Review the destination first. The dialog lists direct grants and the explorer indicates effective rights. There is no full explanation of inherited sources.
+- **Directory trust.** Group membership and invitations are privileged operations. A second manager is required for self-enrollment. Directory administrators can still enroll other accounts or collude. Limit administrator roles and use individual grants for highly restricted data.
+- **Ownership and recovery.** Shared-folder uploads belong to the folder owner. Only that owner creates subfolders and moves items. No transfer, administrator override, restore or purge workflow exists. Archived bytes remain retained. See the [recovery policy](recovery-policy.md).
+- **Revocation.** Changes apply on the next authorization check. The UI refreshes on navigation and actions. Other open browsers can retain old labels until refreshed. Download checks occur before transmission and every MiB. Buffered bytes and saved copies are outside revocation control.
+- **Capacity.** Recursive ACL queries can traverse a tenant’s entire active folder tree. The depth bound is 32. Write transactions serialize per organization. Paging uses offsets and a visible-row lookahead. There are no timing indistinguishability guarantees or production-scale benchmarks. Test large hierarchies, hot organizations and slow clients before rollout.
+- **Audit and security.** Events record successful operations and authorized download starts. They do not provide a full before/after ACL history, an audit feed, or tamper-proof external retention. Type checks do not scan for malware. MFA, production monitoring, release hardening and recovery drills remain outside this sprint.
+- **Deployment evidence.** Local filesystem, loopback Mailpit and MinIO checks cover development configurations. External SMTP, AWS deployment, private bucket policy and production backup restoration require environment-specific validation. Keep storage and Mailpit off public networks.

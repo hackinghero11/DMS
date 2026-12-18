@@ -30,32 +30,41 @@ New registrations must confirm their mailbox and registration password before si
 
 PostgreSQL stores a SHA-256 digest of a 256-bit random, purpose-bound token. Verification links last 24 hours and resets last 30 minutes from delivery. Link consumption, password updates and session revocations share a transaction. Login and confirmation lock the account row. The browser removes the token from the URL fragment, keeps it in memory and sends it only with the CSRF-protected confirmation. A fixed public origin controls links. The worker retries transient SMTP failures after one minute for up to 24 hours. Repeated requests for the same address and purpose have a one-minute cooldown. [OWASP password recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
 
-## Private folders and uploads
-
-Folders remain owner-private. Available documents start private and their owner can share them. OWNER and ADMIN organization roles carry no additional file access. Composite folder keys enforce organization and owner alignment. The API derives the actor from the bearer principal, authorizes before resolving storage, and applies the same private SQL predicates to searches and listings. Missing and inaccessible resources return the same 404.
+## Uploads and downloads
 
 Names reject separators and control characters. Uploads are bounded, validate signatures or UTF-8 text, and compute SHA-256 during disk staging. Downloads use attachment headers, a validated media type, no-store, and no sniffing. Storage paths and object URLs are absent from the API. The [storage guide](storage.md#recovery-and-limits) describes validation and recovery boundaries.
 
-## Shared document authorization
+## Resource authorization
 
-Every document access resolves the authenticated actor, active organization membership, document ownership or grant, and resource state. All document access requires active membership, including for owners and grant recipients. Organization roles have no implicit document permissions.
+Start from denial. A valid, enabled account with an active membership in the URL organization is required on every operation. Organization OWNER and ADMIN manage the directory. Neither role overrides a resource ACL. Ownership is a separate immutable user ID. New root resources belong to the actor and start private. The root itself has no sharable identifier. A file uploaded into someone else’s writable folder belongs to that tree’s owner. Submission and audit records identify the actual actor. See the [administrative recovery policy](recovery-policy.md).
 
-| Action | Owner | `EDIT` grant | `READ` grant | No grant |
-| --- | --- | --- | --- | --- |
-| Read active document metadata and available version history | Allow | Allow | Allow | Deny |
-| Download an available version of an active document | Allow | Allow | Allow | Deny |
-| Add a version to an active document | Allow | Allow | Deny | Deny |
-| Rename or move a document | Allow | Deny | Deny | Deny |
-| Grant or revoke document access or archive the document | Allow | Deny | Deny | Deny |
+| Authority | Allowed operations |
+| --- | --- |
+| No applicable grant | No listing, path, count, search hit, metadata, bytes, ACL or mutation. |
+| READ | Discover this resource, see metadata, browse visible children, read and download all document versions. All grants imply READ. |
+| WRITE | Rename a document, add versions or upload documents to a folder. A non-owner may rename a folder only when its immediate parent is visible. |
+| DELETE | Archive a document and its history or deactivate an empty folder. No recursive delete. |
+| SHARE | Inspect direct assignments. Give READ to other active individuals and change or revoke those grants. |
+| MANAGE_PERMISSIONS | Inspect direct assignments. Delegate any subset of the READ, WRITE and DELETE directly conferred on this resource by the owner to this individual. Only the delegate’s own outgoing assignments are editable. |
+| Resource owner | All five permissions, structure changes, grants to groups, granting sharing authority to individuals and replacing or revoking any direct assignment. |
+| Legacy EDIT | READ plus adding versions. Retained for V5 clients. It confers no rename or delegation authority. |
 
-Owners retain access to their active documents until membership or account suspension. Deactivation leaves the owner reference intact and may temporarily leave a document without an active owner. Ownership transfer and administrative document recovery require a separately designed and audited workflow. Staging reservations are hidden from all clients. Archived documents are excluded from routine document reads and browsing.
+### Inheritance and revocation
 
-- Deny by default in HTTP security, application use cases, and queries. Authorize within the organization before fetching an object, and bind nested version IDs to the requested document. Use fresh PostgreSQL state for every decision that grants access. Run query predicates before pagination, aggregation, or search. Never use Redis as a permission authority.
-- Use `401` for a missing or invalid application session. Use the same generic `404` for missing and unauthorized organization or document targets. Use `403` for forbidden organization operations when membership already permits the caller to know that organization exists, and for CSRF rejection. Validate and report object-specific errors only after the caller is authorized for the target action.
-- Order checks and locks consistently for concurrent changes. Serialize protected mutations with membership changes and document grants or archive changes, then re-evaluate policy before committing. A download authorizes against fresh state immediately before recording the start and opening the stream. Recheck the session, authorization, and version state before forwarding each bounded chunk. Stop streaming if any check denies or fails. Bytes already authorized and handed to the transport can still be in flight after revocation. Bound download duration and bandwidth.
-- Restrict background jobs to a typed operation and a committed version and organization. Reload state on each attempt and fence job completion by lease token. A worker can inspect and promote a submitted object but obtains no user browsing or grant authority. Publication still requires the document to be active.
+- Combine matching permissions by union. There is no deny override. Direct document rights and matching ancestor grants both apply. Folder READ, WRITE and DELETE propagate to every active descendant, including future files and their complete histories. SHARE and MANAGE_PERMISSIONS apply only to the exact target. Keep a confidential exception outside a shared tree.
+- USER matches the active individual. DEPARTMENT requires active membership and an active department. TEAM also requires the team and team assignment in that department to be active. ORGANIZATION matches every active member, including future members. Directory administrators control the roster and therefore influence explicit group grants. Managers cannot enroll themselves. Use named users for information that must remain independent of directory decisions.
+- Neither the owner nor the caller can be a user grant target for that caller. Only owners can address groups or grant delegation. Delegates cannot re-delegate, use group or inherited rights to raise their ceiling, or alter another issuer’s assignment. One direct row per subject means replacing a grant is deliberate. Changing or revoking a delegate’s backing mask closes their dependent grants on that resource atomically. Repeating the same mask is safe.
+- Revoke at the source. Removing one grant leaves other matching rights. Leaving the organization clears received user grants and outgoing delegated grants, and disables directory assignments. Rejoining can restore ownership and organization-wide grants. Existing owner-issued shares remain valid when an owner leaves. A suspended delegate’s grants are ineffective while that issuer is disabled.
+- Only the owner may create subfolders or move a resource. The destination must also be theirs in the same organization. Re-evaluate the whole subtree at its new location. Direct assignments travel with their target. Old ancestor grants cease, new ones apply immediately. A directly shared child without a readable parent appears at the caller’s visible root. Its parent field is null. Breadcrumbs stop at the first hidden edge.
 
-## Planned document threats and controls
+### Enforcement and audit
+
+1. Spring Security validates the session. The application validates active membership, locks the organization row and checks membership again. Concurrent writers including moves, grants and directory changes serialize. The operation that obtains the lock later evaluates the resulting state. Revoking delegation either blocks issuance or removes the grant that just committed.
+2. Parameterized PostgreSQL functions compute membership and rights before sort, limit, offset and lookahead. Version operations require both document and version IDs. Hidden and unknown targets use a generic 404. The service checks permission before checking target-specific conflicts. READ alone cannot enumerate grants. UI controls have no authority.
+3. Reauthorize uploads before reserving and again at publication. Resolve private storage only for an authorized read, commit the download authorization event, and check the session and access before sending bytes and every MiB thereafter. A failed recheck interrupts the stream. Already delivered data cannot be recalled.
+4. Basic events in `organization_events` record UUIDs for tenant, actor, event and target, action and time. The same transaction records folder creation, rename, movement and deletion, upload, new version, rename, move, archival, grant set and revocation. DOWNLOAD_AUTHORIZED denotes a permitted attempt, not proof of delivery. No raw file names, tokens, content or storage locators are logged by these events. See the [threat model and review matrix](threat-model.md).
+
+## Additional production controls (pending where noted in the limitations report)
 
 | Risk | Required control |
 | --- | --- |
@@ -74,7 +83,7 @@ Supply secrets through a secret manager, workload identity, or runtime secret mo
 
 Audit actor, organization, action, outcome, timestamp, and request correlation. Record uploads, scan outcomes, access changes, and archive changes atomically with their state changes. Commit a download-start event before sending protected bytes. Treat interrupted downloads as operational telemetry. Keep audit insert-only for the runtime role and restrict the audit feed to active members with a future audit permission. The feed shows minimized event details and omits stored object information and document IDs for callers without current permission to view the document. Filter by organization before paging. Keep credentials, session IDs, raw document content, filenames, and untrusted free text out of security events and routine logs. Restrict access to denial telemetry and record known IDs only where authorized for that telemetry.
 
-## Planned organization and document verification cases
+## Further release verification cases
 
 - Exercise missing sessions, invalid identity assertions, CSRF failures including multipart upload, disabled users, inactive organizations, and session invalidation.
 - Compare unknown and forbidden target responses. Verify that list, search, versions, audit projections, and downloads disclose only the fields and rows their policy permits.

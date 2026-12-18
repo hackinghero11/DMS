@@ -3,11 +3,15 @@ package com.dms.document.api;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
+import com.dms.document.application.DocumentModels.Resource;
+import com.dms.document.application.DocumentModels.Subject;
+import jakarta.validation.constraints.NotNull;
 import java.util.UUID;
 
 import com.dms.document.application.DocumentModels.Version;
 import com.dms.document.application.DocumentModels.Permission;
-import com.dms.document.application.DocumentModels.Grant;
+import com.dms.document.application.DocumentModels.PermissionPage;
 import com.dms.document.application.DocumentModels.Folder;
 import com.dms.document.application.DocumentModels.Item;
 import com.dms.document.application.DocumentModels.Page;
@@ -58,9 +62,15 @@ class DocumentController {
     @GetMapping("/folders")
     Page<Folder> folders(@PathVariable UUID org, @AuthenticationPrincipal ActiveSession session,
                          @RequestParam(required = false) UUID folder,
+                         @RequestParam(defaultValue = "false") boolean shared,
                          @RequestParam(defaultValue = "25") @Min(1) @Max(100) int limit,
                          @RequestParam(defaultValue = "0") @Min(0) @Max(1_000_000) int offset) {
-        return documents.folders(scope(org, session), folder, limit, offset);
+        return documents.folders(scope(org, session), folder, shared, limit, offset);
+    }
+
+    @GetMapping("/folders/{id}")
+    Folder folder(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session) {
+        return documents.folder(scope(org, session), id);
     }
 
     @GetMapping("/folders/breadcrumbs")
@@ -98,9 +108,10 @@ class DocumentController {
     Page<Item> list(@PathVariable UUID org, @AuthenticationPrincipal ActiveSession session,
                     @RequestParam(required = false) UUID folder, @RequestParam(defaultValue = "") @Size(max = 200) String q,
                     @RequestParam(defaultValue = "NAME") Sort sort,
+                    @RequestParam(defaultValue = "false") boolean shared,
                     @RequestParam(defaultValue = "25") @Min(1) @Max(100) int limit,
                     @RequestParam(defaultValue = "0") @Min(0) @Max(1_000_000) int offset) {
-        return documents.list(scope(org, session), folder, q, sort, limit, offset);
+        return documents.list(scope(org, session), folder, q, sort, shared, limit, offset);
     }
 
     @PostMapping(path = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -159,25 +170,53 @@ class DocumentController {
     }
 
     @GetMapping("/documents/{id}/grants")
-    Page<Grant> grants(@PathVariable UUID org,@PathVariable UUID id,@AuthenticationPrincipal ActiveSession session,
+    PermissionPage grants(@PathVariable UUID org,@PathVariable UUID id,@AuthenticationPrincipal ActiveSession session,
                        @RequestParam(defaultValue="25") @Min(1) @Max(100) int limit,
                        @RequestParam(defaultValue="0") @Min(0) @Max(1_000_000) int offset) {
-        return documents.grants(scope(org,session),id,limit,offset);
+        return documents.grants(scope(org,session),Resource.documents,id,true,limit,offset);
     }
 
     @PutMapping("/documents/{id}/grants/{user}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void grant(@PathVariable UUID org,@PathVariable UUID id,@PathVariable UUID user,@AuthenticationPrincipal ActiveSession session,
                @Valid @RequestBody GrantBody body) {
-        documents.grant(scope(org,session),id,user,body.permission());
+        if (body.permission() != Permission.READ && body.permission() != Permission.EDIT) {
+            throw new com.dms.document.application.DocumentModels.Rejected(com.dms.document.application.DocumentModels.Failure.INVALID);
+        }
+        documents.grant(scope(org,session), Resource.documents,id,Subject.USER,user,
+                Permission.encode(Set.of(body.permission())),true);
     }
 
     @DeleteMapping("/documents/{id}/grants/{user}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void revoke(@PathVariable UUID org,@PathVariable UUID id,@PathVariable UUID user,@AuthenticationPrincipal ActiveSession session) {
-        documents.grant(scope(org,session),id,user,null);
+        documents.grant(scope(org,session),Resource.documents,id,Subject.USER,user,0,true);
     }
 
+    @GetMapping("/{kind:documents|folders}/{id}/permissions")
+    PermissionPage permissions(@PathVariable UUID org, @PathVariable Resource kind, @PathVariable UUID id,
+                            @AuthenticationPrincipal ActiveSession session,
+                            @RequestParam(defaultValue="25") @Min(1) @Max(100) int limit,
+                            @RequestParam(defaultValue="0") @Min(0) @Max(1_000_000) int offset) {
+        return documents.grants(scope(org, session), kind, id, false, limit, offset);
+    }
+
+    @PutMapping("/{kind:documents|folders}/{id}/permissions/{type}/{subject}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void assign(@PathVariable UUID org, @PathVariable Resource kind, @PathVariable UUID id,
+                @PathVariable Subject type, @PathVariable UUID subject, @AuthenticationPrincipal ActiveSession session,
+                @Valid @RequestBody Assignment body) {
+        documents.grant(scope(org, session), kind, id, type, subject, Permission.encode(body.permissions()), false);
+    }
+
+    @DeleteMapping("/{kind:documents|folders}/{id}/permissions/{type}/{subject}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void remove(@PathVariable UUID org, @PathVariable Resource kind, @PathVariable UUID id,
+                @PathVariable Subject type, @PathVariable UUID subject, @AuthenticationPrincipal ActiveSession session) {
+        documents.grant(scope(org, session), kind, id, type, subject, 0, false);
+    }
+
+    record Assignment(@NotNull @Size(min=1,max=5) Set<@NotNull Permission> permissions) { }
     record GrantBody(@jakarta.validation.constraints.NotNull Permission permission) { }
 
     @GetMapping({"/documents/{id}/content","/documents/{id}/versions/{version}/content"})

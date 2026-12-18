@@ -14,6 +14,8 @@ Sprint 2 uses the existing authenticated account UUID as its actor. An account c
 | Deactivate an ADMIN or OWNER | Yes, subject to the last-owner guard | No | No |
 | Grant or change an organization role | Yes, subject to the last-owner guard | No | No |
 
+Managers can remove themselves from a group. Another manager must make any assignment adding them to a team or department. This includes organization owners. Group membership can activate existing grants, so review administrative role changes and membership changes as access decisions.
+
 Any authenticated account can create an organization and becomes its first OWNER. Organization roles never grant document permissions. An existing active member keeps their role if they accept an invitation. A reactivated member joins as MEMBER and receives no prior hierarchy assignments.
 
 ## ER diagram

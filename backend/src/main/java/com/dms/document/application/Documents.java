@@ -36,10 +36,10 @@ public class Documents {
     }
 
     @Transactional
-    public Page<Folder> folders(Scope scope, UUID parent, int limit, int offset) {
+    public Page<Folder> folders(Scope scope, UUID parent, boolean shared, int limit, int offset) {
         authorize(scope, false);
         requireFolder(scope, parent);
-        return Page.from(store.folders(scope, parent, limit + 1, offset), limit, offset);
+        return Page.from(store.folders(scope, parent, shared, limit + 1, offset), limit, offset);
     }
 
     @Transactional
@@ -51,50 +51,57 @@ public class Documents {
     @Transactional
     public Folder createFolder(Scope scope, UUID parent, String rawName) {
         authorize(scope, true);
+        // A collaborator probing the depth limit could reconstruct the length of a private path.
+        requireOwnedDestination(scope, parent);
         if (lineage(scope, parent).size() >= MAX_DEPTH) throw new Rejected(CONFLICT);
         String name = UploadPayload.safeName(rawName);
         UUID id = UUID.randomUUID();
         store.insertFolder(scope, id, parent, name);
         event(scope, "FOLDER_CREATED", id);
-        return new Folder(id, parent, name);
+        return requireFolder(scope, id);
     }
 
     @Transactional
     public Folder renameFolder(Scope scope, UUID id, String rawName) {
         authorize(scope, true);
+        Scope tree = writableTree(scope, id);
         Folder folder = requireFolder(scope, id);
+        // Prevent duplicate-name conflicts from revealing hidden siblings.
+        if (!folder.owned() && folder.parentId() == null) throw new Rejected(HIDDEN);
         String name = UploadPayload.safeName(rawName);
-        store.updateFolder(scope, id, folder.parentId(), name);
+        store.updateFolder(tree, id, folder.parentId(), name);
         event(scope, "FOLDER_RENAMED", id);
-        return new Folder(id, folder.parentId(), name);
+        return requireFolder(scope, id);
     }
 
     @Transactional
     public Folder moveFolder(Scope scope, UUID id, UUID parent) {
         authorize(scope, true);
         Folder folder = requireFolder(scope, id);
+        if (!folder.owned()) throw new Rejected(HIDDEN);
+        requireOwnedDestination(scope, parent);
         List<Folder> ancestry = lineage(scope, parent);
         if (ancestry.stream().anyMatch(ancestor -> ancestor.id().equals(id))
                 || ancestry.size() + store.subtreeHeight(scope, id) > MAX_DEPTH) throw new Rejected(CONFLICT);
         store.updateFolder(scope, id, parent, folder.name());
         event(scope, "FOLDER_MOVED", id);
-        return new Folder(id, parent, folder.name());
+        return requireFolder(scope, id);
     }
 
     @Transactional
     public void deleteFolder(Scope scope, UUID id) {
         authorize(scope, true);
-        requireFolder(scope, id);
-        if (store.folderHasContents(scope, id)) throw new Rejected(CONFLICT);
-        store.deactivateFolder(scope, id);
+        Scope tree = authorizedOwner(scope, Resource.folders, id, Permission.DELETE);
+        if (store.folderHasContents(tree, id)) throw new Rejected(CONFLICT);
+        store.deactivateFolder(tree, id);
         event(scope, "FOLDER_DELETED", id);
     }
 
     @Transactional
-    public Page<Item> list(Scope scope, UUID folder, String search, Sort sort, int limit, int offset) {
+    public Page<Item> list(Scope scope, UUID folder, String search, Sort sort, boolean shared, int limit, int offset) {
         authorize(scope, false);
         requireFolder(scope, folder);
-        return Page.from(store.documents(scope, folder, search.strip(), sort, limit + 1, offset), limit, offset);
+        return Page.from(store.documents(scope, folder, search.strip(), sort, shared, limit + 1, offset), limit, offset);
     }
 
     @Transactional
@@ -106,10 +113,11 @@ public class Documents {
     @Transactional
     public Item rename(Scope scope, UUID id, String rawName) {
         authorize(scope, true);
-        Item previous = ownedItem(scope, id);
+        Scope tree = authorizedOwner(scope, Resource.documents, id, Permission.WRITE);
+        Item previous = item(scope, id);
         String name = UploadPayload.safeName(rawName);
         if (!UploadPayload.typeOf(name).equals(previous.contentType())) throw new Rejected(UNSUPPORTED);
-        store.updateDocument(scope, id, previous.folderId(), name);
+        store.renameDocument(tree, id, name);
         event(scope, "DOCUMENT_RENAMED", id);
         return item(scope, id);
     }
@@ -118,7 +126,7 @@ public class Documents {
     public Item move(Scope scope, UUID id, UUID destination) {
         authorize(scope, true);
         Item previous = ownedItem(scope, id);
-        requireFolder(scope, destination);
+        requireOwnedDestination(scope, destination);
         store.updateDocument(scope, id, destination, previous.filename());
         event(scope, "DOCUMENT_MOVED", id);
         return item(scope, id);
@@ -133,10 +141,11 @@ public class Documents {
     }
 
     private Publication upload(Scope scope, UUID folder, UUID parent, UUID key, String filename, InputStream input) {
-        transactions.executeWithoutResult(tx -> {
+        Scope reservation = transactions.execute(tx -> {
             authorize(scope, false);
-            if (parent != null) writable(scope, parent);
-            else requireFolder(scope, folder);
+            if (parent == null) return writableTree(scope, folder);
+            writable(scope, parent);
+            return scope;
         });
         try (var payload = UploadPayload.stage(input, filename, settings.maxUploadSize().toBytes())) {
             var object = new FileLocation(scope.organization(), UUID.randomUUID(), storage.defaultProvider(), UUID.randomUUID());
@@ -147,23 +156,23 @@ public class Documents {
                     if (!current.contentType().equals(payload.contentType())) throw new Rejected(UNSUPPORTED);
                     var replay = replay(scope, parent, key, payload);
                     if (replay != null) return new Publication(current, replay);
-                } else requireFolder(scope, folder);
-                store.reserve(scope, object, folder, payload.filename(), payload.contentType(),
+                } else writableTree(scope, folder);
+                store.reserve(reservation, object, folder, payload.filename(), payload.contentType(),
                         payload.size(), payload.sha256(), now().plusMinutes(15));
                 return null;
             });
             if (prior != null) return prior;
             try {
                 transactions.executeWithoutResult(tx -> {
-                    if (!store.lockUpload(scope, object.id(), now())) throw new Rejected(CONFLICT);
+                    if (!store.lockUpload(reservation, object.id(), now())) throw new Rejected(CONFLICT);
                     storage.save(object, payload);
                 });
                 return transactions.execute(tx -> {
                     authorize(scope, true);
                     UUID document = parent == null ? object.id() : parent;
                     if (parent == null) {
-                        requireFolder(scope, folder);
-                        if (!store.publish(scope, document, now())) throw new Rejected(CONFLICT);
+                        writableTree(scope, folder);
+                        if (!store.publish(reservation, document, now())) throw new Rejected(CONFLICT);
                     } else {
                         var current = writable(scope, parent);
                         var replay = replay(scope, parent, key, payload);
@@ -178,7 +187,7 @@ public class Documents {
                 });
             } catch (RuntimeException ex) {
                 try {
-                    transactions.executeWithoutResult(tx -> store.abandonUpload(scope, object.id(), now().plusMinutes(5)));
+                    transactions.executeWithoutResult(tx -> store.abandonUpload(reservation, object.id(), now().plusMinutes(5)));
                 } catch (RuntimeException cleanupFailure) { ex.addSuppressed(cleanupFailure); }
                 throw ex;
             }
@@ -196,8 +205,8 @@ public class Documents {
     @Transactional
     public void delete(Scope scope, UUID id) {
         authorize(scope, true);
-        ownedItem(scope, id);
-        store.archive(scope, id);
+        Scope tree = authorizedOwner(scope, Resource.documents, id, Permission.DELETE);
+        store.archive(tree, id);
         event(scope, "DOCUMENT_ARCHIVED", id);
     }
 
@@ -219,29 +228,72 @@ public class Documents {
     }
 
     @Transactional
-    public Page<Grant> grants(Scope scope, UUID id, int limit, int offset) {
+    public Folder folder(Scope scope, UUID id) {
         authorize(scope, false);
-        ownedItem(scope, id);
-        return Page.from(store.grants(scope,id,limit+1,offset),limit,offset);
+        return requireFolder(scope, id);
+    }
+
+    private void requireOwnedDestination(Scope scope, UUID folder) {
+        if (folder != null && !requireFolder(scope, folder).owned()) throw new Rejected(HIDDEN);
+    }
+
+    private Scope writableTree(Scope scope, UUID folder) {
+        return folder == null ? scope : authorizedOwner(scope, Resource.folders, folder, Permission.WRITE);
+    }
+
+    // Use the physical tree owner only for owner-qualified writes. Events and policy always use the session actor.
+    private Scope authorizedOwner(Scope scope, Resource kind, UUID id, Permission permission) {
+        Access access = store.access(scope, kind, id).orElseThrow(() -> new Rejected(HIDDEN));
+        if (!access.allows(permission)) throw new Rejected(HIDDEN);
+        return new Scope(scope.organization(), access.ownerId());
+    }
+
+    private Access sharing(Scope scope, Resource kind, UUID id, boolean legacy) {
+        var access = store.access(scope, kind, id).orElseThrow(() -> new Rejected(HIDDEN));
+        if (access.ownedBy(scope)) return access;
+        if (legacy || !(access.allows(Permission.SHARE) || access.allows(Permission.MANAGE_PERMISSIONS))) {
+            throw new Rejected(HIDDEN);
+        }
+        return access;
     }
 
     @Transactional
-    public void grant(Scope scope, UUID id, UUID user, Permission permission) {
+    public PermissionPage grants(Scope scope, Resource kind, UUID id, boolean legacy, int limit, int offset) {
+        authorize(scope, false);
+        var access = sharing(scope,kind,id,legacy);
+        var page = Page.from(store.grants(scope, kind, id, access.ownedBy(scope), legacy, limit + 1, offset), limit, offset);
+        return new PermissionPage(page.items(), page.nextOffset(), Permission.decode(delegable(scope, access)));
+    }
+
+    private int delegable(Scope scope, Access access) {
+        if (access.ownedBy(scope)) return access.rights();
+        return access.allows(Permission.MANAGE_PERMISSIONS) ? access.directRights() & 7 : Permission.READ.bit;
+    }
+
+    @Transactional
+    public void grant(Scope scope, Resource kind, UUID id, Subject type, UUID subject, int rights, boolean legacy) {
         authorize(scope, true);
-        ownedItem(scope, id);
-        store.setGrant(scope,id,user,permission);
-        event(scope,permission == null ? "DOCUMENT_GRANT_REVOKED" : "DOCUMENT_GRANT_SET",id);
+        var access = sharing(scope,kind,id,legacy);
+        boolean owner = access.ownedBy(scope);
+        if (type == Subject.USER && subject.equals(scope.actor())) throw new Rejected(INVALID);
+        if (!owner && (type != Subject.USER || subject.equals(access.ownerId())
+                || (rights & ~delegable(scope, access)) != 0)) throw new Rejected(HIDDEN);
+        if (type != Subject.USER && rights > 7) throw new Rejected(INVALID);
+        if ((rights & Permission.EDIT.bit) != 0 && (rights != 33 || kind != Resource.documents)) throw new Rejected(INVALID);
+        store.setGrant(scope,kind,id,type,subject,rights,owner);
+        String target = kind == Resource.documents ? "DOCUMENT" : "FOLDER";
+        event(scope,target + (rights == 0 ? "_GRANT_REVOKED" : "_GRANT_SET"),id);
     }
 
     private Item ownedItem(Scope scope, UUID id) {
         var current = item(scope,id);
-        if (!current.permission().equals("OWNER")) throw new Rejected(HIDDEN);
+        if (!current.owned()) throw new Rejected(HIDDEN);
         return current;
     }
 
     private Item writable(Scope scope, UUID id) {
         var current = item(scope,id);
-        if (current.permission().equals("READ")) throw new Rejected(HIDDEN);
+        if ((current.rights() & (Permission.WRITE.bit | Permission.EDIT.bit)) == 0) throw new Rejected(HIDDEN);
         return current;
     }
 
@@ -284,11 +336,11 @@ public class Documents {
     }
 
     private void authorize(Scope scope, boolean write) {
-        organizations.requireActiveMember(scope.organization(), scope.owner(), write);
+        organizations.requireActiveMember(scope.organization(), scope.actor(), write);
     }
 
     private void event(Scope scope, String event, UUID subject) {
-        organizations.recordEvent(scope.organization(), scope.owner(), event, subject);
+        organizations.recordEvent(scope.organization(), scope.actor(), event, subject);
     }
 
     private OffsetDateTime now() { return OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC); }

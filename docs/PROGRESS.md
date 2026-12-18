@@ -1,5 +1,23 @@
 # Progress log
 
+## Sprint 4 MVP update · 18 December 2026
+
+Implemented document and folder permissions for users, teams, departments and organization membership. Active membership gates every decision. SQL resolves ownership and direct plus inherited rights, masks private ancestry and scopes search, sort, history, pagination and downloads. The explorer includes Shared with me, a paged sharing dialog, effective rights and action controls. Basic permission, mutation and download authorization events use the existing restricted event table.
+
+Security review tightened delegation to direct owner-issued authority, serialized dependent revocation, restricted moves and subfolder creation to owners, required a visible parent for collaborator folder renames and disallowed directory self-enrollment. Legacy EDIT retains version submission without rename rights. See the [threat model and authorization test matrix](threat-model.md), [permission contract](api-contracts.md#sprint-4-permissions-and-discovery), [MVP diagram](architecture.md#mvp-authorization-path), [administrative recovery policy](recovery-policy.md), [demo](mvp-demo.md) and [limitations](limitations.md).
+
+| Check | Result |
+| --- | --- |
+| Isolated Compose project `dms-acl-check` with PostgreSQL, Redis and Mailpit | Docker Desktop started. Flyway applied V1 through V6 to an empty database. Verified all six success records. A separate rollback-only `psql -v ON_ERROR_STOP=1` fixture applied V1–V5, seeded active READ and EDIT and a revoked grant, applied V6 and checked resulting masks 1, 33 and 0. |
+| Backend `.\mvnw.cmd -B -ntp -Pintegration verify` from backend | Initial 23 existing integration tests passed. Final suite passed all 28 (12 documents, 11 identity, five organization). Three unit tests passed. Windows skipped one symlink test due to OS privilege. Host JDK 26 compiled for Java 21. |
+| Linux `LocalStorageServiceTest` via JUnit Platform Launcher and `docker run --rm --network none` | Both tests passed, including symlink rejection, on Temurin 21 with compiled classes mounted read-only. The first classpath preparation encountered an empty entry and was rerun after excluding it. |
+| MinIO `.\mvnw.cmd -B -ntp -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` with S3 selected | All 12 passed. Verified both LOCAL and S3 rows in PostgreSQL. AWS was not exercised. |
+| `npm.cmd --prefix frontend run build` | TypeScript and Vite production build passed. React Router module directive warnings remain. |
+| `npm.cmd --prefix frontend test` | Four Chromium workflows passed against Java 21 Compose and Mailpit, including two profiles, direct permission edit and revocation, team and organization folder grants, role separation, history and recovery. |
+| Documentation and working tree | Fixed a stale security section link. Checked local Markdown links, headings, fences and `git diff --check`. |
+
+Removed the disposable Compose project and its test volumes. The existing laptop deployment and volumes were left untouched. External SMTP, hosted CI, production-scale performance and full backup restoration remain unverified in this update. Sprint 5 remains pending.
+
 ## Sprint 4 · 16 December 2026
 
 Implemented immutable file history, owner-managed READ and EDIT grants, revocation and archive. Files start private. Shared files appear at the recipient's root. An organization role alone grants no file access. The Folio redesign includes a responsive workspace, organization directory, explorer toolbar and account forms. New registrations use mailbox verification. Password reset consumes an expiring link and revokes all sessions. Pre-upgrade accounts keep access and need mailbox enrollment before recovery.

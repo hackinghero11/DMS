@@ -34,14 +34,23 @@ erDiagram
     USERS ||--o{ ORGANIZATION_MEMBERSHIPS : holds
     DOCUMENTS ||--|{ DOCUMENT_VERSIONS : contains
     DOCUMENT_VERSIONS ||--|| DOCUMENTS : references_payload
-    DOCUMENTS ||--o{ DOCUMENT_GRANTS : has
-    ORGANIZATION_MEMBERSHIPS ||--o{ DOCUMENT_GRANTS : receives
+    ORGANIZATIONS ||--o{ RESOURCE_GRANTS : scopes
+    FOLDERS o|--o{ RESOURCE_GRANTS : protects
+    DOCUMENTS o|--o{ RESOURCE_GRANTS : protects
+    ORGANIZATION_MEMBERSHIPS ||--o{ RESOURCE_GRANTS : issues
+    ORGANIZATION_MEMBERSHIPS o|--o{ RESOURCE_GRANTS : receives
+    TEAMS o|--o{ RESOURCE_GRANTS : receives
+    DEPARTMENTS o|--o{ RESOURCE_GRANTS : receives
     ORGANIZATION_MEMBERSHIPS ||--o{ DOCUMENT_VERSIONS : submits
 ```
 
-The `visible_documents` view joins owner and grant access with enabled accounts, active memberships and the latest published payload. Queries bind organization and actor before ordering and pagination. Folder IDs are visible only to owners. Membership deactivation clears recipient grants in the same transaction. Explicit revocation clears the permission. Rejoining requires a fresh grant.
+V6 introduces `resource_grants`. A row targets exactly one folder or document and one USER, TEAM, DEPARTMENT or ORGANIZATION. Generated typed subject columns and composite tenant foreign keys enforce alignment with the target, issuer and directory. Organization subjects must equal the tenant. A unique index treats nulls as equal, so concurrent writes share a single row per resource and subject. Partial indexes cover live subjects and delegates. A zero mask is a revoked row. Other masks include READ (1), optionally WRITE (2), DELETE (4), SHARE (8) and MANAGE_PERMISSIONS (16). Version-only EDIT (32) is accepted with READ on documents for compatibility.
 
-The organization lock serializes grant updates, publication and archival with membership changes. Storage writes hold only their reservation lock. Publication rechecks permissions after I/O, allocates the next version number and records the event. Concurrent identical requests return one accepted version. Unused reservations enter the existing cleanup queue. Archived roots are excluded from the view, which also hides their entire history.
+V6 backfills active direct member grants as owner-issued READ or READ + EDIT. It retires the V5 view and retains the renamed `legacy_document_grants` table as historical data only. Stop old application instances before upgrading. V5 clients can continue to use the HTTP aliases on the upgraded server. Take a paired backup before migration. Do not run a V5 server against V6.
+
+`dms.resource_access(tenant,actor)` resolves eligible subjects, groups matches with bitwise OR and traverses active same-owner folders to depth 32. Only the low three bits propagate. It emits a single visible row per resource with a masked parent and a separate owner-issued personal mask for delegation. `dms.visible_documents(tenant,actor)` joins the latest version. Neither function is a definer-rights entry point. The backend supplies the authenticated actor. Membership deactivation clears named recipient and outgoing delegated grants in the same transaction. Group and organization grants remain dynamic.
+
+The organization lock serializes grant updates, publication and archival with membership changes. Storage writes hold only their reservation lock. Publication rechecks permissions after I/O, allocates the next version number and records the event. Concurrent identical requests return one accepted version. Unused reservations enter the existing cleanup queue. Archived roots are excluded from the visibility functions, which also hides their entire history.
 
 ## Flyway and recovery
 

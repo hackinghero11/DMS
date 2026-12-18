@@ -18,7 +18,7 @@ async function signUp(page: Page, email: string) {
 }
 
 test('creates, invites, switches, and administers organization members and hierarchy', async ({ page, browser }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
   const owner = randomUUID() + '@example.test';
   const invitee = randomUUID() + '@example.test';
   await signUp(page, owner);
@@ -56,16 +56,26 @@ test('creates, invites, switches, and administers organization members and hiera
     await page.getByLabel('Choose a file').setInputFiles({ name:'minutes.txt',mimeType:'text/plain',buffer:Buffer.from('Meeting minutes') });
     await page.getByRole('button',{name:'Upload',exact:true}).click();
     await page.getByRole('button',{name:'Share',exact:true}).click();
-    await page.getByRole('button',{name:'Choose a member'}).click();
-    await page.getByRole('button',{name:'Grant read'}).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button',{name:invitee}).click();
+    await dialog.getByRole('button',{name:'Save permissions'}).click();
     await expect(page.getByText(invitee+' · READ')).toBeVisible();
     await other.getByRole('link',{name:'My files'}).click();
+    await other.getByRole('link',{name:'Shared with me'}).click();
+    await expect(other.getByRole('heading',{name:'Shared with me'})).toBeVisible();
     await expect(other.getByText('minutes.txt',{exact:true})).toBeVisible();
     await other.getByRole('button',{name:'Version history'}).click();
     await expect(other.getByRole('button',{name:'Download version 1'})).toBeVisible();
     await expect(other.getByRole('button',{name:'Upload version'})).toHaveCount(0);
+    await dialog.getByRole('button',{name:'Edit permissions'}).click();
+    await dialog.getByLabel('Rename and add content').check();
+    await dialog.getByRole('button',{name:'Save permissions'}).click();
+    await expect(dialog.getByText(invitee+' · READ, WRITE')).toBeVisible();
+    await other.reload();
+    await expect(other.getByRole('button',{name:'Rename'})).toBeVisible();
+    await expect(other.getByRole('button',{name:'Share',exact:true})).toHaveCount(0);
     await page.getByRole('button',{name:'Revoke access'}).click();
-    await expect(page.getByRole('button',{name:'Revoke access'})).toHaveCount(0);
+    await expect(dialog.getByText('No direct assignments on this page.')).toBeVisible();
     await other.reload();
     await expect(other.getByRole('region',{name:'Documents'})).toContainText('No results.');
     await page.goto(north);
@@ -87,6 +97,27 @@ test('creates, invites, switches, and administers organization members and hiera
     await expect(page.getByRole('heading', { name: 'Platform' })).toBeVisible();
     await other.reload();
     await expect(other.getByText('Your role: ADMIN')).toBeVisible();
+    await page.getByRole('link',{ name: 'My files' }).click();
+    await page.getByLabel('New folder name').fill('Shared research');
+    await page.getByRole('button', { name: 'Create folder' }).click();
+    await page.getByRole('region', { name: 'Folders' }).getByRole('button', { name: 'Share', exact: true }).click();
+    await dialog.getByLabel('Share with').selectOption('TEAM');
+    await dialog.getByRole('button', { name: 'Engineering' }).click();
+    await dialog.getByRole('button', { name: 'Platform' }).click();
+    await dialog.getByRole('button', { name: 'Save permissions' }).click();
+    await expect(dialog.getByText('Platform · READ')).toBeVisible();
+    await other.getByRole('link', { name: 'My files' }).click();
+    await other.getByRole('link', { name: 'Shared with me' }).click();
+    const folders = other.getByRole('region', { name: 'Folders' });
+    await expect(folders).toContainText('No results.');
+    await dialog.getByLabel('Share with').selectOption('ORGANIZATION');
+    await dialog.getByRole('button', { name: 'All current and future members' }).click();
+    await dialog.getByRole('button', { name: 'Save permissions' }).click();
+    await expect(dialog.getByText('All organization members · READ')).toBeVisible();
+    await other.reload();
+    await folders.getByRole('button', { name: 'Open Shared research' }).click();
+    await expect(other.getByRole('navigation', { name: 'Folder breadcrumbs' })).toContainText('Shared research');
+    await expect(other.getByRole('button', { name: 'Upload', exact: true })).toHaveCount(0);
   } finally {
     await inviteeBrowser.close();
   }

@@ -249,6 +249,7 @@ function UnitRoster({ path, roster, canManage, teams }: { path: string; roster: 
   const [revision, setRevision] = useState(0);
   const [choosing, setChoosing] = useState(false);
   const { run, busy, error } = useAction(() => setRevision(value => value + 1));
+  const { data: me } = useLoad<{ id: string }>('/api/v1/auth/me', 0);
   const assign = (member: Member, active: boolean) =>
     void run(() => authorizedRequest(path + '/' + member.userId, 'PUT', { active }));
   return <section>
@@ -263,7 +264,8 @@ function UnitRoster({ path, roster, canManage, teams }: { path: string; roster: 
     </button>}
     {choosing && <ListPage<Member> path={roster} revision={revision} render={items => <ul>
       {items.map(member => <li key={member.userId}>{member.email}{' '}
-        <button disabled={busy} onClick={() => assign(member, true)}>Assign</button>
+        {member.userId === me?.id ? 'Another manager must assign you.' :
+          <button disabled={busy || !me} onClick={() => assign(member, true)}>Assign</button>}
       </li>)}
     </ul>} />}
     {teams && <Units path={teams} roster={path} kind="Team" canManage={canManage} parentRevision={revision} />}

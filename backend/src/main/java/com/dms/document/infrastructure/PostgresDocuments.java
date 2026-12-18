@@ -15,7 +15,7 @@ import org.springframework.stereotype.Repository;
 class PostgresDocuments implements DocumentStore {
     private static final String OWNED = " organization_id = :org AND owner_id = :owner ";
     private static final String ITEM = """
-            id, folder_id, filename, original_filename, content_type, size_bytes, sha256, created_at, modified_at, status, permission
+            id, folder_id, filename, original_filename, content_type, size_bytes, sha256, created_at, modified_at, status, owned, rights
             """;
     private static final String LOCATION = "organization_id, id, storage_provider, storage_key";
 
@@ -24,38 +24,54 @@ class PostgresDocuments implements DocumentStore {
     PostgresDocuments(JdbcClient jdbc) { this.jdbc = jdbc; }
 
     private JdbcClient.StatementSpec owned(String sql, Scope scope) {
-        return jdbc.sql(sql.replace("@owned", OWNED)).param("org", scope.organization()).param("owner", scope.owner());
+        return jdbc.sql(sql.replace("@owned", OWNED)).param("org", scope.organization()).param("owner", scope.actor());
     }
+
+    private JdbcClient.StatementSpec scoped(String sql, Scope scope) {
+        return jdbc.sql(sql).param("org", scope.organization()).param("actor", scope.actor());
+    }
+
+    @Override
+    public Optional<Access> access(Scope scope, Resource kind, UUID id) {
+        return scoped("""
+                SELECT owner_id, rights, direct_rights FROM dms.resource_access(:org,:actor)
+                WHERE kind=:kind AND resource_id=:id
+                """, scope).param("kind", kind.name()).param("id", id).query(Access.class).optional();
+    }
+
+    private static final String FOLDERS = """
+            SELECT f.id, a.visible_parent AS parent_id, f.name, a.owner_id=:actor AS owned, a.rights
+            FROM dms.resource_access(:org,:actor) a
+            JOIN dms.folders f ON f.organization_id=:org AND f.id=a.resource_id
+            WHERE a.kind='folders'
+            """;
 
     @Override
     public Optional<Folder> folder(Scope scope, UUID id) {
-        return owned("SELECT id, parent_id, name FROM dms.folders WHERE @owned AND id = :id AND active", scope)
-                .param("id", id).query(Folder.class).optional();
+        return scoped(FOLDERS + " AND f.id=:id",scope).param("id",id).query(Folder.class).optional();
     }
 
     @Override
-    public List<Folder> folders(Scope scope, UUID parent, int limit, int offset) {
-        return owned("""
-                SELECT id, parent_id, name FROM dms.folders
-                WHERE @owned AND active AND parent_id IS NOT DISTINCT FROM CAST(:parent AS uuid)
-                ORDER BY lower(name), id LIMIT :limit OFFSET :offset
-                """, scope).param("parent", parent).param("limit", limit).param("offset", offset)
-                .query(Folder.class).list();
+    public List<Folder> folders(Scope scope, UUID parent, boolean shared, int limit, int offset) {
+        return scoped(FOLDERS + """
+                AND a.visible_parent IS NOT DISTINCT FROM CAST(:parent AS uuid)
+                AND (NOT :shared OR a.owner_id<>:actor)
+                ORDER BY lower(f.name), f.id LIMIT :limit OFFSET :offset
+                """,scope).param("parent",parent).param("shared",shared)
+                .param("limit",limit).param("offset",offset).query(Folder.class).list();
     }
 
     @Override
     public List<Folder> breadcrumbs(Scope scope, UUID folder) {
-        return owned("""
-                WITH RECURSIVE tree AS (
-                    SELECT id, parent_id, name, 1 AS depth FROM dms.folders
-                    WHERE @owned AND id = :id AND active
+        return scoped("WITH RECURSIVE visible AS (" + FOLDERS + """
+                ), tree AS (
+                    SELECT v.*, 1 AS depth FROM visible v WHERE v.id=:id
                     UNION ALL
-                    SELECT f.id, f.parent_id, f.name, tree.depth + 1 FROM dms.folders f
-                    JOIN tree ON f.id = tree.parent_id
-                    WHERE @owned AND f.active AND tree.depth < 32
+                    SELECT v.*, tree.depth+1 FROM visible v JOIN tree ON v.id=tree.parent_id
+                    WHERE tree.depth<32
                 )
-                SELECT id, parent_id, name FROM tree ORDER BY depth DESC
-                """, scope).param("id", folder).query(Folder.class).list();
+                SELECT id,parent_id,name,owned,rights FROM tree ORDER BY depth DESC
+                """,scope).param("id",folder).query(Folder.class).list();
     }
 
     @Override
@@ -77,7 +93,7 @@ class PostgresDocuments implements DocumentStore {
             jdbc.sql("""
                     INSERT INTO dms.folders (organization_id, owner_id, id, parent_id, name)
                     VALUES (:org, :owner, :id, :parent, :name)
-                    """).param("org", scope.organization()).param("owner", scope.owner()).param("id", id)
+                    """).param("org", scope.organization()).param("owner", scope.actor()).param("id", id)
                     .param("parent", parent).param("name", name).update();
         } catch (DuplicateKeyException ex) {
             throw new Rejected(Failure.CONFLICT);
@@ -109,8 +125,8 @@ class PostgresDocuments implements DocumentStore {
     }
 
     private JdbcClient.StatementSpec visible(String sql, Scope scope) {
-        return jdbc.sql(sql.replace("@visible", " dms.visible_documents WHERE organization_id=:org AND actor_id=:actor "))
-                .param("org",scope.organization()).param("actor",scope.owner());
+        return jdbc.sql(sql.replace("@visible", " dms.visible_documents(:org,:actor) WHERE true "))
+                .param("org",scope.organization()).param("actor",scope.actor());
     }
 
     @Override
@@ -126,7 +142,7 @@ class PostgresDocuments implements DocumentStore {
     }
 
     @Override
-    public List<Item> documents(Scope scope, UUID folder, String search, Sort sort, int limit, int offset) {
+    public List<Item> documents(Scope scope, UUID folder, String search, Sort sort, boolean shared, int limit, int offset) {
         String criteria = search.isEmpty() ? "folder_id IS NOT DISTINCT FROM CAST(:folder AS uuid)"
                 : "position(lower(:search) in lower(filename)) > 0";
         String order = switch (sort) {
@@ -135,9 +151,9 @@ class PostgresDocuments implements DocumentStore {
             case OLDEST -> "created_at, id";
             case SIZE -> "size_bytes DESC, id";
         };
-        var query = visible("SELECT " + ITEM + " FROM @visible AND "
+        var query = visible("SELECT " + ITEM + " FROM @visible AND (NOT :shared OR NOT owned) AND "
                 + criteria + " ORDER BY " + order + " LIMIT :limit OFFSET :offset", scope)
-                .param("limit", limit).param("offset", offset);
+                .param("shared",shared).param("limit", limit).param("offset", offset);
         if (search.isEmpty()) query.param("folder", folder);
         else query.param("search", search);
         return query.query(Item.class).list();
@@ -150,7 +166,7 @@ class PostgresDocuments implements DocumentStore {
                 INSERT INTO dms.documents (organization_id, owner_id, id, folder_id, original_filename, filename,
                     storage_provider, storage_key, content_type, size_bytes, sha256, status, cleanup_after)
                 VALUES (:org, :owner, :id, :folder, :name, :name, :provider, :key, :type, :size, :checksum, 'UPLOADING', :deadline)
-                """).param("org", scope.organization()).param("owner", scope.owner())
+                """).param("org", scope.organization()).param("owner", scope.actor())
                 .param("id", object.id()).param("folder", folder).param("name", filename)
                 .param("provider", object.storageProvider().name()).param("key", object.storageKey())
                 .param("type", type).param("size", size).param("checksum", checksum).param("deadline", deadline).update();
@@ -194,15 +210,15 @@ class PostgresDocuments implements DocumentStore {
     private static final String VERSION_ROWS = """
             FROM dms.document_versions v
             JOIN dms.documents b ON b.organization_id=v.organization_id AND b.id=v.object_id
-            JOIN dms.visible_documents d ON d.organization_id=v.organization_id AND d.id=v.document_id
-            WHERE v.organization_id=:org AND v.document_id=:doc AND d.actor_id=:actor
+            JOIN dms.visible_documents(:org,:actor) d ON d.organization_id=v.organization_id AND d.id=v.document_id
+            WHERE v.organization_id=:org AND v.document_id=:doc
             """;
     private static final String VERSION = """
             SELECT v.object_id AS id,v.version_number,b.original_filename AS filename,b.content_type,b.size_bytes,b.sha256,v.created_at
             """;
 
     private JdbcClient.StatementSpec versionQuery(String sql, Scope scope, UUID document) {
-        return jdbc.sql(sql).param("org",scope.organization()).param("actor",scope.owner()).param("doc",document);
+        return jdbc.sql(sql).param("org",scope.organization()).param("actor",scope.actor()).param("doc",document);
     }
 
     @Override
@@ -248,31 +264,83 @@ class PostgresDocuments implements DocumentStore {
     }
 
     @Override
-    public void setGrant(Scope scope, UUID document, UUID recipient, Permission permission) {
-        if (recipient.equals(scope.owner())) throw new Rejected(Failure.INVALID);
-        if (permission==null) {
-            jdbc.sql("UPDATE dms.document_grants SET permission=NULL WHERE organization_id=:org AND document_id=:doc AND user_id=:user")
-                    .param("org",scope.organization()).param("doc",document).param("user",recipient).update();
-            return;
-        }
-        int count=jdbc.sql("""
-                INSERT INTO dms.document_grants(organization_id,document_id,user_id,permission)
-                SELECT m.organization_id,:doc,m.user_id,:perm FROM dms.organization_memberships m JOIN dms.users u ON u.id=m.user_id
-                WHERE m.organization_id=:org AND m.user_id=:user AND m.active AND u.enabled
-                ON CONFLICT (organization_id,document_id,user_id) DO UPDATE SET permission=excluded.permission
-                """).param("org",scope.organization()).param("doc",document).param("user",recipient)
-                .param("perm",permission.name()).update();
-        if (count==0) throw new Rejected(Failure.HIDDEN);
+    public void renameDocument(Scope scope, UUID id, String name) {
+        owned("UPDATE dms.documents SET filename=:name, modified_at=now() WHERE @owned AND id=:id AND status='AVAILABLE'",scope)
+                .param("id",id).param("name",name).update();
+    }
+
+    private JdbcClient.StatementSpec assignments(String sql, Scope scope, Resource kind, UUID id) {
+        String column = kind == Resource.folders ? "folder_id" : "document_id";
+        return jdbc.sql(sql.replace("@resource", column)).param("org",scope.organization()).param("id",id);
     }
 
     @Override
-    public List<Grant> grants(Scope scope, UUID document, int limit, int offset) {
-        return jdbc.sql("""
-                SELECT g.user_id,u.email,g.permission FROM dms.document_grants g JOIN dms.users u ON u.id=g.user_id
-                WHERE g.organization_id=:org AND g.document_id=:doc AND g.permission IS NOT NULL AND u.enabled
-                ORDER BY g.user_id LIMIT :limit OFFSET :offset
-                """).param("org",scope.organization()).param("doc",document).param("limit",limit).param("offset",offset)
-                .query(Grant.class).list();
+    public void setGrant(Scope scope, Resource kind, UUID id, Subject type, UUID subject, int rights, boolean owner) {
+        var current = assignments("""
+                SELECT rights, issuer_id, delegated FROM dms.resource_grants
+                WHERE organization_id=:org AND @resource=:id AND subject_type=:type AND subject_id=:subject AND rights>0
+                """, scope,kind,id).param("type",type.name()).param("subject",subject)
+                .query(Existing.class).optional();
+        if (current.isPresent()) {
+            var grant = current.get();
+            if (!owner && (!grant.delegated() || !grant.issuerId().equals(scope.actor()))) throw new Rejected(Failure.HIDDEN);
+            if (owner && type == Subject.USER && grant.rights()!=rights) {
+                // Invalidate dependent shares atomically when their authority changes.
+                assignments("""
+                        UPDATE dms.resource_grants SET rights=0
+                        WHERE organization_id=:org AND @resource=:id AND issuer_id=:subject AND delegated AND rights>0
+                        """,scope,kind,id).param("subject",subject).update();
+            }
+        }
+        if (rights == 0) {
+            assignments("""
+                    UPDATE dms.resource_grants SET rights=0
+                    WHERE organization_id=:org AND @resource=:id AND subject_type=:type AND subject_id=:subject
+                    """,scope,kind,id).param("type",type.name()).param("subject",subject).update();
+            return;
+        }
+
+        String eligible = switch (type) {
+            case USER -> """
+                    SELECT 1 FROM dms.organization_memberships m JOIN dms.users u ON u.id=m.user_id
+                    WHERE m.organization_id=:org AND m.user_id=:subject AND m.active AND u.enabled
+                    """;
+            case TEAM -> """
+                    SELECT 1 FROM dms.teams t JOIN dms.departments d ON d.organization_id=t.organization_id AND d.id=t.department_id
+                    WHERE t.organization_id=:org AND t.id=:subject AND t.active AND d.active
+                    """;
+            case DEPARTMENT -> "SELECT 1 FROM dms.departments WHERE organization_id=:org AND id=:subject AND active";
+            case ORGANIZATION -> "SELECT 1 WHERE CAST(:org AS uuid)=CAST(:subject AS uuid)";
+        };
+        int count = assignments("""
+                INSERT INTO dms.resource_grants(organization_id,@resource,subject_type,subject_id,issuer_id,delegated,rights)
+                SELECT :org,:id,:type,:subject,:actor,:delegated,:rights WHERE EXISTS (@eligible)
+                ON CONFLICT (organization_id,document_id,folder_id,subject_type,subject_id)
+                DO UPDATE SET rights=excluded.rights,issuer_id=excluded.issuer_id,delegated=excluded.delegated
+                """.replace("@eligible",eligible),scope,kind,id)
+                .param("subject",subject).param("type",type.name()).param("actor",scope.actor())
+                .param("delegated",!owner).param("rights",rights).update();
+        if (count!=1) throw new Rejected(Failure.HIDDEN);
+    }
+
+    private record Existing(int rights, UUID issuerId, boolean delegated) { }
+
+    @Override
+    public List<Grant> grants(Scope scope, Resource kind, UUID id, boolean owner, boolean legacy, int limit, int offset) {
+        return assignments("""
+                SELECT g.subject_type,g.subject_id,coalesce(u.email,t.name,d.name,'All organization members') AS label,
+                       g.rights,(:owner OR (g.delegated AND g.issuer_id=:actor)) AS editable,g.delegated
+                FROM dms.resource_grants g
+                LEFT JOIN dms.users u ON u.id=g.member_id
+                LEFT JOIN dms.teams t ON t.organization_id=g.organization_id AND t.id=g.team_id
+                LEFT JOIN dms.departments d ON d.organization_id=g.organization_id AND d.id=g.department_id
+                WHERE g.organization_id=:org AND g.@resource=:id AND g.rights>0
+                  AND (NOT :legacy OR g.subject_type='USER')
+                  AND (g.member_id IS NULL OR u.enabled)
+                  AND (g.team_id IS NULL OR t.active) AND (g.department_id IS NULL OR d.active)
+                ORDER BY g.subject_type,g.subject_id LIMIT :limit OFFSET :offset
+                """,scope,kind,id).param("owner",owner).param("actor",scope.actor()).param("legacy",legacy)
+                .param("limit",limit).param("offset",offset).query(Grant.class).list();
     }
 
     private void transitionToDeleting(Scope scope, UUID id, OffsetDateTime retryAt, String state) {

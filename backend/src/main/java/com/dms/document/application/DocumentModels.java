@@ -2,20 +2,68 @@ package com.dms.document.application;
 
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Arrays;
+import java.util.Set;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.UUID;
 
 public final class DocumentModels {
     private DocumentModels() { }
 
-    public record Scope(UUID organization, UUID owner) { }
-    public record Folder(UUID id, UUID parentId, String name) { }
+    public record Scope(UUID organization, UUID actor) { }
+
+    public enum Permission {
+        READ(1), WRITE(2), DELETE(4), SHARE(8), MANAGE_PERMISSIONS(16), EDIT(32);
+
+        public final int bit;
+        Permission(int bit) { this.bit = bit; }
+
+        static List<Permission> decode(int rights) {
+            return Arrays.stream(values()).filter(p -> (rights & p.bit) != 0).toList();
+        }
+
+        public static int encode(Set<Permission> permissions) {
+            int rights = READ.bit;
+            for (Permission permission : permissions) rights |= permission.bit;
+            return rights;
+        }
+    }
+
+    public enum Subject { USER, TEAM, DEPARTMENT, ORGANIZATION }
+    public enum Resource {
+        folders, documents
+    }
+
+    public record Access(UUID ownerId, int rights, int directRights) {
+        boolean allows(Permission permission) { return (rights & permission.bit) != 0; }
+        public boolean ownedBy(Scope scope) { return ownerId.equals(scope.actor()); }
+    }
+
+    public interface Visible {
+        boolean owned();
+        @JsonIgnore int rights();
+        @JsonProperty default List<Permission> permissions() { return Permission.decode(rights()); }
+        @JsonProperty default String permission() {
+            if (owned()) return "OWNER";
+            return (rights() & (Permission.WRITE.bit | Permission.EDIT.bit)) != 0 ? "EDIT" : "READ";
+        }
+    }
+
+    public record Folder(UUID id, UUID parentId, String name, boolean owned, @JsonIgnore int rights) implements Visible { }
     public record Item(UUID id, UUID folderId, String filename, String originalFilename,
-                       String contentType, long sizeBytes, String sha256,
-                       OffsetDateTime createdAt, OffsetDateTime modifiedAt, String status, String permission) { }
+                       String contentType, long sizeBytes, String sha256, OffsetDateTime createdAt,
+                       OffsetDateTime modifiedAt, String status, boolean owned, @JsonIgnore int rights) implements Visible { }
     public record Version(UUID id, int versionNumber, String filename, String contentType, long sizeBytes,
                           String sha256, OffsetDateTime createdAt) { }
-    public enum Permission { READ, EDIT }
-    public record Grant(UUID userId, String email, Permission permission) { }
+    public record Grant(Subject subjectType, UUID subjectId, String label, @JsonIgnore int rights,
+                        boolean editable, boolean delegated) {
+        @JsonProperty public List<Permission> permissions() { return Permission.decode(rights); }
+        @JsonProperty public UUID userId() { return subjectType == Subject.USER ? subjectId : null; }
+        @JsonProperty public String email() { return subjectType == Subject.USER ? label : null; }
+        @JsonProperty public String permission() { return (rights & 34) != 0 ? "EDIT" : "READ"; }
+    }
+    public record PermissionPage(List<Grant> items, Integer nextOffset, List<Permission> delegable) { }
     public record Page<T>(List<T> items, Integer nextOffset) {
         public static <T> Page<T> from(List<T> items, int limit, int offset) {
             if (items.size() <= limit) return new Page<>(items, null);

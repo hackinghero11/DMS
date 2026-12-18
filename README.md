@@ -2,6 +2,8 @@
 
 The Java 21 Spring Boot modular monolith and React TypeScript client provide account authentication, organization management, and private file management. Sign in, open **Organizations**, and choose **My files** in an organization to use the explorer.
 
+The Sprint 4 MVP adds folder and document ACLs and a **Shared with me** view. Follow the [two-account demo](docs/mvp-demo.md) to test private paths, group sharing and revocation. See the [architecture summary](docs/architecture.md#mvp-authorization-path), [security review](docs/threat-model.md) and [known limitations](docs/limitations.md). Before upgrading an existing installation, back up PostgreSQL and private storage together and stop old backend instances. Flyway V6 replaces the V5 visibility view.
+
 ## Run locally
 
 Install Java 21, Node 24 and npm 11, and Docker with Compose. The Maven Wrapper downloads the pinned Maven distribution on its first run. In PowerShell from the repository root, generate local credentials once and load them into your shell.

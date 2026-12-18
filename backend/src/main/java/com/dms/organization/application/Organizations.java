@@ -98,6 +98,8 @@ public class Organizations {
         requireUnit(org, null, department);
         if (team != null) requireUnit(org, department, team);
         memberRole(org, user);
+        // Directory membership can convey existing document grants.
+        require(!active || !actor.equals(user), FORBIDDEN);
         if (team != null) require(store.departmentAssignment(org, department, user), CONFLICT);
         store.assign(org, department, team, user, active);
         store.event(org, actor, (team == null ? "DEPARTMENT_" : "TEAM_")
