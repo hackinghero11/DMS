@@ -43,6 +43,12 @@ flowchart TD
 
 The directory defines who belongs to a principal. The document module determines what that principal can do. Neither the JWT nor Redis carries document entitlements. Reads take a shared organization lock, mutations take an exclusive row lock, and both recheck membership after acquiring it. The ACL function binds the tenant and actor, evaluates current grants and projects only visible edges. Restricted ancestors have no placeholder, name, identifier or depth in the API. See the [security matrix](security.md#resource-authorization) and [schema](database.md#sprint-4-schema).
 
+## Sprint 4.5 browser workspace
+
+The React shell provides navigation, theme, search and transient notifications. Workspace state is keyed by the signed-in user and organization. Explorer state also resets on folder, scope or search changes. A manual workspace refresh remounts the content and re-queries the active organization. The browser requests only API-scoped pages. No persistent document cache, object URL service or server contract was added.
+
+The only saved preferences are theme, sidebar state and file layout. Access credentials remain in memory. The existing refresh cookie and CSRF exchange still use serialized operations. Session changes invalidate pending response handling and a same-origin BroadcastChannel carries a change signal without identity or credentials. See the [frontend walkthrough](frontend.md).
+
 ## Layers and transactions
 
 - Organize packages by module first. Within a module, use an API adapter that maps HTTP DTOs, an application layer that coordinates use cases and transactions, a domain layer that holds policies and invariants, and infrastructure adapters for persistence and external services. Use Bean Validation for boundary constraints and enforce business invariants at the use case or domain boundary.

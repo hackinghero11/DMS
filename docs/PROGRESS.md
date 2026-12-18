@@ -1,5 +1,41 @@
 # Progress log
 
+## Sprint 4.5 · Frontend product experience · 19 December 2026
+
+The old explorer kept creation forms and every row action visible, used the same layout for every item, and had no persistent workspace navigation. The redesign uses a shared workspace shell, responsive sidebar, account menu, scoped search, accessible native dialogs, metadata and history panels, keyboard menus, light and dark palettes, loading placeholders and action feedback. Organization management, invitation flows, direct grants, credential screens and account email forms use the same controls. Lucide supplies consistent icons and Inter is bundled locally. React, TypeScript, Vite, existing authentication endpoints, permissions, provider handling and download authorization remain in place.
+
+The explorer accepts queued drag-and-drop and picker uploads, opens folders through authorized breadcrumbs, and supports grid and list layouts. Bulk move operates on owned documents. Removal uses existing archive and empty-folder operations. Batches report partial failures. Scope changes discard selections, search state and mounted data. Only theme, layout and sidebar preferences are written to local storage. Same-origin session changes signal other open tabs without sharing credentials.
+
+### Visual checks
+
+Reviewed real Chromium screenshots at 1320 × 840 and 390 × 844 using synthetic accounts. Reduced card height so the second desktop row fits, separated size and date columns in list view, improved dark label contrast, centered mobile folder marks and emphasized the sharing target and primary action.
+
+[Desktop grid](screenshots/files-desktop.png) · [Dark list](screenshots/files-dark.png) · [Mobile explorer](screenshots/files-mobile.png) · [Sharing](screenshots/sharing.png) · [Directory](screenshots/people.png) · [Sign-in](screenshots/sign-in.png) · [Mobile sign-in](screenshots/sign-in-mobile.png)
+
+### Startup
+
+Use the [setup guide](frontend.md#start-on-windows) for a fresh checkout. For the existing Windows development setup with a built Sprint 4 backend, local storage and private `.env`, start Docker Desktop and run from the repository root.
+
+```powershell
+docker compose -f compose.yaml -f compose.backend.yaml up -d --build --wait
+if ($LASTEXITCODE) { throw 'Compose startup failed' }
+$port = (docker compose -f compose.yaml -f compose.backend.yaml port backend 8080).Split(':')[-1]
+$env:DMS_DEV_API_TARGET = "http://127.0.0.1:$port"
+npm.cmd --prefix frontend ci
+if ($LASTEXITCODE) { throw 'Dependency installation failed' }
+npm.cmd --prefix frontend run dev
+```
+
+Open [Folio](http://127.0.0.1:5173). Local verification and recovery mail arrives in [Mailpit](http://127.0.0.1:8025).
+
+### Verification and limits
+
+- `npm.cmd --prefix frontend run build` passed TypeScript and Vite. Fixed a missing icon import and replaced an unavailable font subset entry with the package index. Vite reported nonblocking module directive warnings. There is no separate lint script.
+- Ran the existing backend in the disposable `folio-ux` Compose project with PostgreSQL, Redis and Mailpit. Set `DMS_TEST_WEB_PORT=15173`, `DMS_TEST_MAILBOX=http://127.0.0.1:28025`, `DMS_DEV_API_TARGET=http://127.0.0.1:18084` and `FOLIO_SCREENSHOTS=1`. The original four browser scenarios passed with updated interaction selectors. Added checks for tab invalidation, permission refresh, persisted preferences, multi-upload, keyboard navigation, mobile selection, bulk operations and upload rejection.
+- Intermediate browser runs timed out on a still-open actions dialog and a checkbox that unmounts on selection. Updated the interactions. An overlapping diagnostic run lost the preview server when its owning suite ended.
+- Final dedicated preview run of `npm.cmd --prefix frontend test` passed all five Chromium workflows in one minute, including bulk move, removal, revoked access after refresh and cross-tab sign-out. The disposable project and its synthetic data volumes were removed. Checked Markdown links and `git diff --check`.
+- Server source and migrations are unchanged. Backend integration and cloud deployment checks were outside this frontend sprint. Browser coverage is Chromium only. Search is scoped to the active organization and file view. Live remote revocation notices, atomic batches, cross-organization search and secure previews would require additional services or API contracts. See [workspace limitations](frontend.md#scope-and-limits). Sprint 5 remains pending.
+
 ## Sprint 4 MVP update · 18 December 2026
 
 Implemented document and folder permissions for users, teams, departments and organization membership. Active membership gates every decision. SQL resolves ownership and direct plus inherited rights, masks private ancestry and scopes search, sort, history, pagination and downloads. The explorer includes Shared with me, a paged sharing dialog, effective rights and action controls. Basic permission, mutation and download authorization events use the existing restricted event table.

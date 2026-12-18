@@ -19,6 +19,7 @@ async function signUp(page: Page, email: string) {
 
 test('creates, invites, switches, and administers organization members and hierarchy', async ({ page, browser }) => {
   test.setTimeout(120_000);
+  page.setDefaultTimeout(12_000);
   const owner = randomUUID() + '@example.test';
   const invitee = randomUUID() + '@example.test';
   await signUp(page, owner);
@@ -36,6 +37,7 @@ test('creates, invites, switches, and administers organization members and hiera
   const inviteeBrowser = await browser.newContext();
   try {
     const other = await inviteeBrowser.newPage();
+    other.setDefaultTimeout(12_000);
     await signUp(other, invitee);
     await other.goto(north);
     await expect(other.getByRole('alert')).toContainText('unavailable');
@@ -54,7 +56,7 @@ test('creates, invites, switches, and administers organization members and hiera
     await page.getByRole('link', { name: 'North operation' }).click();
     await page.getByRole('link',{name:'My files'}).click();
     await page.getByLabel('Choose a file').setInputFiles({ name:'minutes.txt',mimeType:'text/plain',buffer:Buffer.from('Meeting minutes') });
-    await page.getByRole('button',{name:'Upload',exact:true}).click();
+    await page.getByRole('button',{name:'Actions for minutes.txt'}).click();
     await page.getByRole('button',{name:'Share',exact:true}).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button',{name:invitee}).click();
@@ -64,6 +66,7 @@ test('creates, invites, switches, and administers organization members and hiera
     await other.getByRole('link',{name:'Shared with me'}).click();
     await expect(other.getByRole('heading',{name:'Shared with me'})).toBeVisible();
     await expect(other.getByText('minutes.txt',{exact:true})).toBeVisible();
+    await other.getByRole('button',{name:'Actions for minutes.txt'}).click();
     await other.getByRole('button',{name:'Version history'}).click();
     await expect(other.getByRole('button',{name:'Download version 1'})).toBeVisible();
     await expect(other.getByRole('button',{name:'Upload version'})).toHaveCount(0);
@@ -72,12 +75,14 @@ test('creates, invites, switches, and administers organization members and hiera
     await dialog.getByRole('button',{name:'Save permissions'}).click();
     await expect(dialog.getByText(invitee+' · READ, WRITE')).toBeVisible();
     await other.reload();
+    await other.getByRole('button',{name:'Actions for minutes.txt'}).click();
     await expect(other.getByRole('button',{name:'Rename'})).toBeVisible();
     await expect(other.getByRole('button',{name:'Share',exact:true})).toHaveCount(0);
     await page.getByRole('button',{name:'Revoke access'}).click();
     await expect(dialog.getByText('No direct assignments on this page.')).toBeVisible();
-    await other.reload();
-    await expect(other.getByRole('region',{name:'Documents'})).toContainText('No results.');
+    await other.keyboard.press('Escape');
+    await other.getByRole('button',{name:'Refresh workspace'}).click();
+    await expect(other.getByRole('region',{name:'Documents'})).toContainText('No files shared here');
     await page.goto(north);
     await other.goto(north);
     await page.setViewportSize({width:390,height:844});
@@ -97,10 +102,12 @@ test('creates, invites, switches, and administers organization members and hiera
     await expect(page.getByRole('heading', { name: 'Platform' })).toBeVisible();
     await other.reload();
     await expect(other.getByText('Your role: ADMIN')).toBeVisible();
-    await page.getByRole('link',{ name: 'My files' }).click();
+    await page.getByRole('link',{ name: 'Open explorer' }).click();
+    await page.getByRole('button',{ name:'New folder' }).click();
     await page.getByLabel('New folder name').fill('Shared research');
     await page.getByRole('button', { name: 'Create folder' }).click();
-    await page.getByRole('region', { name: 'Folders' }).getByRole('button', { name: 'Share', exact: true }).click();
+    await page.getByRole('button',{ name:'Actions for Shared research' }).click();
+    await page.getByRole('button', { name: 'Share', exact: true }).click();
     await dialog.getByLabel('Share with').selectOption('TEAM');
     await dialog.getByRole('button', { name: 'Engineering' }).click();
     await dialog.getByRole('button', { name: 'Platform' }).click();
@@ -109,7 +116,7 @@ test('creates, invites, switches, and administers organization members and hiera
     await other.getByRole('link', { name: 'My files' }).click();
     await other.getByRole('link', { name: 'Shared with me' }).click();
     const folders = other.getByRole('region', { name: 'Folders' });
-    await expect(folders).toContainText('No results.');
+    await expect(folders).toContainText('No folders here');
     await dialog.getByLabel('Share with').selectOption('ORGANIZATION');
     await dialog.getByRole('button', { name: 'All current and future members' }).click();
     await dialog.getByRole('button', { name: 'Save permissions' }).click();

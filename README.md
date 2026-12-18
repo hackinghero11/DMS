@@ -2,6 +2,8 @@
 
 The Java 21 Spring Boot modular monolith and React TypeScript client provide account authentication, organization management, and private file management. Sign in, open **Organizations**, and choose **My files** in an organization to use the explorer.
 
+Sprint 4.5 updates the React workspace. Run `npm.cmd --prefix frontend ci` after updating your checkout. See the [workspace guide](docs/frontend.md) for startup, screenshots and keyboard shortcuts.
+
 The Sprint 4 MVP adds folder and document ACLs and a **Shared with me** view. Follow the [two-account demo](docs/mvp-demo.md) to test private paths, group sharing and revocation. See the [architecture summary](docs/architecture.md#mvp-authorization-path), [security review](docs/threat-model.md) and [known limitations](docs/limitations.md). Before upgrading an existing installation, back up PostgreSQL and private storage together and stop old backend instances. Flyway V6 replaces the V5 visibility view.
 
 ## Run locally

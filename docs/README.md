@@ -12,6 +12,7 @@ Sprint 4 adds immutable versions, document and folder ACLs, group sharing, archi
 | [Organizations](organizations.md) | Organization role matrix, ER diagram, invitation and membership lifecycle |
 | [Document storage](storage.md) | Local filesystem and MinIO deployments, AWS configuration, and recovery |
 | [Sprint plan](sprint-plan.md) | Sprint boundaries, dependencies, and exit criteria |
+| [Frontend experience](frontend.md) | Sprint 4.5 startup, shortcuts, screenshots and supported actions |
 | [MVP demonstration](mvp-demo.md) | Two-browser walkthrough, upgrade steps and expected outcomes |
 | [Threat model](threat-model.md) | Authorization matrix, reviewed cases and mitigations |
 | [Administrative recovery](recovery-policy.md) | Lost ownership, reactivation and exception policy |

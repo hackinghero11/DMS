@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { authorizedRequest, RequestError } from './auth-api';
-import './organizations.css';
+import { useWorkspace } from './workspace';
+import { Building2, ChevronRight } from 'lucide-react';
 
 const api = '/api/v1/organizations';
 const pageSize = 25;
@@ -41,12 +42,14 @@ function useLoad<T>(path: string, revision: number) {
 function useAction(onSuccess: () => void) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const { notify } = useWorkspace();
   async function run(operation: () => Promise<unknown>) {
     setBusy(true);
     setError('');
     try {
       await operation();
       onSuccess();
+      notify('Changes saved.');
     } catch (failure) {
       setError(message(failure));
     } finally {
@@ -62,7 +65,7 @@ function ListPage<T>({ path, revision, render }: {
   const [offset, setOffset] = useState(0);
   const { data, error } = useLoad<Page<T>>(path + '?limit=' + pageSize + '&offset=' + offset, revision);
   if (error) return <p role="alert">{error}</p>;
-  if (!data) return <p role="status">Loading…</p>;
+  if (!data) return <div className="skeleton" role="status" aria-label="Loading"/>;
   return <>
     {data.items.length ? render(data.items) : <p>No results.</p>}
     {(offset > 0 || data.nextOffset !== null) && <div className="actions">
@@ -74,7 +77,7 @@ function ListPage<T>({ path, revision, render }: {
 
 export function OrganizationHome() {
   return <main className="org-page">
-    <p><Link to="/dashboard">Account dashboard</Link></p>
+
     <h1>Organizations</h1>
     <nav className="actions" aria-label="Organization actions">
       <Link to="/organizations/new">Create organization</Link>
@@ -82,9 +85,20 @@ export function OrganizationHome() {
     </nav>
     <h2>Switch organization</h2>
     <ListPage<Organization> path={api} revision={0} render={items =>
-      <ul>{items.map(org => <li key={org.id}><Link to={'/organizations/' + org.id}>{org.name}</Link> ({org.role})</li>)}</ul>
-    } />
+      <WorkspaceRows items={items} />}
+    />
   </main>;
+}
+
+function WorkspaceRows({items}: {items: Organization[]}) {
+  return <ul className="workspaces">{items.map(org => <li key={org.id}>
+    <Link aria-label={org.name} to={'/organizations/' + org.id}><Building2/><span>{org.name}</span><small>{org.role}</small><ChevronRight/></Link>
+  </li>)}</ul>;
+}
+
+export function WorkspaceList() {
+  return <><ListPage<Organization> path={api} revision={0} render={items => <WorkspaceRows items={items}/>}/>
+    <div className="actions"><Link to="/organizations/new">Create organization</Link><Link to="/organizations/join">Join with an invitation</Link></div></>;
 }
 
 export function OrganizationForm({ mode }: { mode: 'new' | 'join' }) {
@@ -123,14 +137,11 @@ function OrganizationView({ path }: { path: string }) {
   const { data, error } = useLoad<Organization>(path, revision);
   const reload = () => setRevision(value => value + 1);
   return <main className="org-page">
-    <nav className="actions" aria-label="Account and organization navigation">
-      <Link to="/organizations">Switch organization</Link><Link to="/dashboard">Account dashboard</Link>
-    </nav>
     {error && <p role="alert">{error}</p>}
     {!data && !error && <p role="status">Loading organization…</p>}
     {data && <>
       <div className="workspace-heading"><div><span className="section-label">Organization workspace</span><h1>{data.name}</h1><span className="role-chip">Your role: {data.role}</span></div>
-      <Link className="workspace-tile" to={'/organizations/' + data.id + '/files'}><span>My files</span><i className="paper-stack" aria-hidden="true" /></Link></div>
+      <Link className="primary" to={'/organizations/' + data.id + '/files'}>Open explorer</Link></div>
       <div className="directory-layout"><nav className="directory-nav" aria-label="Organization directory">
         <span className="section-label">Directory</span>
         <button aria-pressed={panel === 'members'} onClick={() => setPanel('members')}>Members</button>
@@ -150,7 +161,7 @@ function Members({ path, role, revision, reload }: { path: string; role: Role; r
     <h2>Members</h2>
     {role !== 'MEMBER' && <Invite path={path} />}
     {error && <p role="alert">{error}</p>}
-    <ListPage<Member> path={path + '/members'} revision={revision} render={items => <ul className="org-list">
+    <ListPage<Member> path={path + '/members'} revision={revision} render={items => <ul className="org-list roster">
       {items.map(member => <li key={member.userId}>
         <div className="member-identity"><span className="avatar" aria-hidden="true">{member.email.slice(0,2).toUpperCase()}</span><p>{member.email} · {member.role}</p></div>
         {role === 'OWNER' && <form className="org-inline" onSubmit={event => {
@@ -158,13 +169,13 @@ function Members({ path, role, revision, reload }: { path: string; role: Role; r
           const nextRole = new FormData(event.currentTarget).get('role');
           void run(() => authorizedRequest(path + '/members/' + member.userId + '/role', 'PUT', { role: nextRole }));
         }}>
-          <label>Role for {member.email}<select name="role" defaultValue={member.role}>
+          <label><select aria-label={'Role for ' + member.email} name="role" defaultValue={member.role}>
             <option>MEMBER</option><option>ADMIN</option><option>OWNER</option>
           </select></label>
           <button disabled={busy}>Save role</button>
         </form>}
         {(role === 'OWNER' || (role === 'ADMIN' && member.role === 'MEMBER')) &&
-          <button disabled={busy} onClick={() => {
+          <button className="danger" disabled={busy} onClick={() => {
             if (window.confirm('Deactivate membership for ' + member.email + '?')) {
               void run(() => authorizedRequest(path + '/members/' + member.userId, 'DELETE'));
             }
@@ -184,7 +195,7 @@ function Invite({ path }: { path: string }) {
       setInvitation(undefined);
       void run(async () => setInvitation(await authorizedRequest(path + '/invitations', 'POST', { email })));
     }}>
-      <label>Invite email<input name="email" type="email" maxLength={254} required /></label>
+      <label>Invite email<input placeholder="name@company.com" name="email" type="email" maxLength={254} required /></label>
       <button disabled={busy}>Create invitation</button>
     </form>
     {error && <p role="alert">{error}</p>}

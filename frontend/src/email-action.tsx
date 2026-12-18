@@ -51,6 +51,7 @@ export function EmailAction({ mode, onReset }: { mode: keyof typeof actions; onR
   }
 
   return <main className="account-card"><h1>{title}</h1>
+    {!done && <p>{request ? 'Enter your account email to receive a secure link.' : reset ? 'Use at least 12 characters for your new password.' : 'Enter the password you used when you registered.'}</p>}
     {done ? <p role="status">{request ? 'If this address is eligible, a link will arrive in your inbox.' :
       reset ? 'Your password was updated. Sign in again on each device.' : 'Email verified. You can sign in.'}</p> :
       !request && !token ? <p role="alert">Open the complete link from your email.</p> :

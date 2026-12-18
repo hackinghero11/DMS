@@ -7,7 +7,13 @@ import type { User } from './auth-api';
 import { OrganizationForm, OrganizationHome, OrganizationDashboard } from './organizations';
 import { EmailAction } from './email-action';
 import { DocumentExplorer } from './documents';
+import '@fontsource-variable/inter/index.css';
+import { Shell, AuthFrame, preference } from './workspace';
+import { WorkspaceList } from './organizations';
+import { ShieldCheck } from 'lucide-react';
 import './style.css';
+
+document.documentElement.dataset.theme = preference('theme','light');
 
 type AuthState = { kind: 'loading' | 'anonymous' | 'unavailable' } | { kind: 'active'; user: User };
 
@@ -23,7 +29,13 @@ function App() {
     }
   }
 
-  useEffect(() => { void restore(); }, []);
+  const location = useLocation();
+  useEffect(() => {
+    void restore();
+    const end = () => setAuth({ kind: 'anonymous' });
+    window.addEventListener('folio:end', end);
+    return () => window.removeEventListener('folio:end', end);
+  }, []);
 
   if (auth.kind === 'loading') return <main><p role="status">Checking your session…</p></main>;
   if (auth.kind === 'unavailable') {
@@ -31,7 +43,7 @@ function App() {
       <button onClick={() => void restore()}>Try again</button></main>;
   }
 
-  return <><header className="masthead"><Link className="wordmark" to={auth.kind === 'active' ? '/dashboard' : '/login'}><i aria-hidden="true" />Folio</Link><span className="mast-label">Document workspace</span>{auth.kind === 'active' && <Link className="account-nav" to="/dashboard">My account</Link>}</header><Routes>
+  const routes = <Routes>
     {(['forgot-password','resend-verification','verify-email','reset-password'] as const).map(mode =>
       <Route key={mode} path={'/' + mode} element={<EmailAction key={mode} mode={mode} onReset={() => setAuth({kind:'anonymous'})} />} />)}
     <Route path="/login" element={auth.kind === 'active' ? <Navigate to="/dashboard" replace /> :
@@ -47,7 +59,10 @@ function App() {
     <Route path="/organizations/:org" element={auth.kind === 'active' ? <OrganizationDashboard /> : <Navigate to="/login" replace />} />
     <Route path="/organizations/:org/files" element={auth.kind === 'active' ? <DocumentExplorer /> : <Navigate to="/login" replace />} />
     <Route path="*" element={<Navigate to={auth.kind === 'active' ? '/dashboard' : '/login'} replace />} />
-  </Routes></>;
+  </Routes>;
+  if (auth.kind !== 'active' || !/^\/(organizations|dashboard)(\/|$)/.test(location.pathname)) return <AuthFrame>{routes}</AuthFrame>;
+  const workspace = location.pathname.split('/')[2];
+  return <Shell key={auth.user.id + workspace} user={auth.user} signOut={() => setAuth({kind:'anonymous'})}>{routes}</Shell>;
 }
 
 function CredentialsPage({ mode, onLogin }: { mode: 'login' | 'register'; onLogin: (user: User) => void }) {
@@ -79,8 +94,9 @@ function CredentialsPage({ mode, onLogin }: { mode: 'login' | 'register'; onLogi
     }
   }
 
-  return <main className="account-card sign-in-layout"><div className="cover-art" aria-hidden="true"><div className="cover-folder"><i /><i /><i /></div></div><div className="sign-in-form">
+  return <main className="account-card"><div className="sign-in-form">
     <h1>{creating ? 'Create an account' : 'Sign in'}</h1>
+    <p>{creating ? 'Set up your secure Folio workspace.' : 'Welcome back. Enter your details to continue.'}</p>
     {!creating && location.state?.registered && <p role="status">Registration submitted. Check your email and verify your address before signing in.</p>}
     <form onSubmit={(event) => void submit(event)}>
       <label htmlFor="email">Email</label>
@@ -122,17 +138,17 @@ function Dashboard({ user, onLogout, onSessionChanged }: { user: User; onLogout:
     }
   }
 
-  return <main>
-    <h1>Dashboard</h1>
+  return <main className="home">
+    <h1>Dashboard</h1><section className="profile"><ShieldCheck size={26}/>
     <p>Signed in as {user.email}</p>
-    <Link className="workspace-tile" to="/organizations"><span>Organizations</span><i className="paper-stack" aria-hidden="true" /></Link>
     <p>{user.emailVerified ? <span className="role-chip">Email verified</span> : <Link to="/resend-verification">Verify account email to enable password recovery</Link>}</p>
     {expiry && <p role="status">Session expires {expiry}.</p>}
     {error && <p role="alert">{error}</p>}
     <div className="actions">
       <button disabled={pending} onClick={() => void act('check')}>Check session</button>
       <button disabled={pending} onClick={() => void act('logout')}>Sign out</button>
-    </div>
+    </div></section>
+    <h2>Workspaces</h2><WorkspaceList/>
   </main>;
 }
 

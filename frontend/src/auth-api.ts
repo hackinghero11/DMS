@@ -11,6 +11,18 @@ export class RequestError extends Error {
 }
 
 let access: Access | null = null;
+let generation = 0;
+const changes = typeof BroadcastChannel === 'function' ? new BroadcastChannel('folio-session') : undefined;
+function invalidate() {
+  generation++;
+  access = null;
+  window.dispatchEvent(new Event('folio:end'));
+}
+changes?.addEventListener('message', invalidate);
+function changed() {
+  generation++;
+  changes?.postMessage('changed');
+}
 let refreshInFlight: Promise<Access> | null = null;
 let cookieQueue: Promise<unknown> = Promise.resolve();
 
@@ -60,13 +72,17 @@ async function postWithCsrf(path: string, credentials?: Record<string,string>): 
 }
 
 function refreshAccess(): Promise<Access> {
+  const start = generation;
   refreshInFlight ??= cookieOperation(async () => {
     try {
+      if (start !== generation) throw new RequestError(401);
       const response = await post('/refresh');
-      access = await response.json() as Access;
+      const renewed = await response.json() as Access;
+      if (start !== generation) throw new RequestError(401);
+      access = renewed;
       return access;
     } catch (error) {
-      if (error instanceof RequestError && error.status === 401) access = null;
+      if (start === generation && error instanceof RequestError && error.status === 401) invalidate();
       throw error;
     }
   }).finally(() => { refreshInFlight = null; });
@@ -74,13 +90,21 @@ function refreshAccess(): Promise<Access> {
 }
 
 async function withAccess<T>(send: (credential: Access) => Promise<T>): Promise<T> {
-  const first = access && Date.parse(access.expiresAt) > Date.now() ? access : await refreshAccess();
-  try {
-    return await send(first);
-  } catch (error) {
-    if (!(error instanceof RequestError) || error.status !== 401) throw error;
-    const renewed = access && access !== first ? access : await refreshAccess();
-    return await send(renewed);
+  const start = generation;
+  const check = () => { if (generation !== start) throw new RequestError(401); };
+  for (let attempt = 0; ; attempt++) {
+    check();
+    const credential = access && Date.parse(access.expiresAt) > Date.now() ? access : await refreshAccess();
+    check();
+    try {
+      const result = await send(credential);
+      check();
+      return result;
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.status !== 401 || generation !== start) throw error;
+      if (attempt) { invalidate(); throw error; }
+      if (access === credential) access = null;
+    }
   }
 }
 
@@ -114,7 +138,7 @@ export function authorizedUpload(path: string, file: File, onProgress: (percenta
   }));
 }
 
-export function forgetAccess() { access = null; }
+export function forgetAccess() { access = null; changed(); }
 
 export function accountLink(path: string, body: Record<string,string>) {
   return cookieOperation(() => post(path, body));
@@ -127,6 +151,7 @@ export async function register(email: string, password: string): Promise<void> {
 export async function login(email: string, password: string): Promise<User> {
   await cookieOperation(async () => {
     access = await (await post('/login', { email, password })).json() as Access;
+    changed();
   });
   return currentUser();
 }
@@ -142,6 +167,6 @@ export function currentSession(): Promise<Session> {
 export async function logout(): Promise<void> {
   await cookieOperation(async () => {
     await post('/logout');
-    access = null;
+    forgetAccess();
   });
 }

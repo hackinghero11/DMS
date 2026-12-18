@@ -40,6 +40,8 @@ test('registers, signs in, restores across tabs, and signs out', async ({ page, 
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/login$/);
+  await expect(secondTab).toHaveURL(/\/login$/);
+  await expect(secondTab.getByText(email)).toHaveCount(0);
   await secondTab.reload();
   await expect(secondTab).toHaveURL(/\/login$/);
   expect((await context.cookies()).some((cookie) => cookie.name.endsWith('dms-refresh'))).toBe(false);
