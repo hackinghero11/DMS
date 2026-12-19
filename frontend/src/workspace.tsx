@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, CheckCircle2, ChevronDown, ChevronsUpDown, Files, FolderOpen, KeyRound,
+import { Building2, ShieldCheck, CheckCircle2, ChevronDown, ChevronsUpDown, Files, FolderOpen, KeyRound,
   LogOut, Menu, Moon, PanelLeft, RefreshCw, Search, Sun, UserRound, Users, X } from 'lucide-react';
 import { authorizedRequest, logout, type User } from './auth-api';
 
@@ -62,6 +62,7 @@ export function Shell({ user, signOut, children }: { user: User; signOut: () => 
   const root = '/organizations/' + org;
   const files = root + '/files';
   const shared = new URLSearchParams(location.search).get('shared') === 'true';
+  const [canAudit, setCanAudit] = useState(false);
   const [name, setName] = useState('');
   const [collapsed, setCollapsed] = useState(preference('sidebar','open') === 'closed');
   const [mobile, setMobile] = useState(false);
@@ -81,7 +82,7 @@ export function Shell({ user, signOut, children }: { user: User; signOut: () => 
   useEffect(() => {
     if (!org) return;
     let stale = false;
-    authorizedRequest<{name: string}>('/api/v1' + root).then(x => { if (!stale) setName(x.name); },
+    authorizedRequest<{name: string;role:string}>('/api/v1' + root).then(x => { if (!stale) { setName(x.name); setCanAudit(x.role==='OWNER'); } },
       () => { if (!stale) setName(''); });
     return () => { stale = true; };
   }, [org, root, revision, location.pathname]);
@@ -112,6 +113,7 @@ export function Shell({ user, signOut, children }: { user: User; signOut: () => 
       <Link title="Shared with me" aria-label="Shared with me" className={shared ? 'active' : ''} to={files + '?shared=true'}><Users/><span>Shared with me</span></Link>
       <small>Organization</small>
       <Link title="People & teams" aria-label="People & teams" className={location.pathname === root ? 'active' : ''} to={root}><Building2/><span>People & teams</span></Link>
+      {canAudit && <Link title="Audit log" aria-label="Audit log" className={location.pathname === root+'/audit' ? 'active':''} to={root+'/audit'}><ShieldCheck/><span>Audit log</span></Link>}
     </>}
     {!org && <Link title="New workspace" aria-label="New workspace" to="/organizations/new"><Files/><span>New workspace</span></Link>}
     <Link className={'bottom ' + (location.pathname === '/dashboard' ? 'active' : '')} title="My account" aria-label="My account" to="/dashboard"><UserRound/><span>My account</span></Link>

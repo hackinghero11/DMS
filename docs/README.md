@@ -1,6 +1,6 @@
 # Secure Enterprise Document Management System
 
-Sprint 4 adds immutable versions, document and folder ACLs, group sharing, archival, SMTP verification and password recovery to the Folio workspace. Use the [repository README](../README.md) for local setup and the [progress log](PROGRESS.md) for verification results.
+Sprint 5 adds owner-controlled document governance, advanced search and a scoped audit dashboard. Sprint 4 adds immutable versions, document and folder ACLs, group sharing, archival, SMTP verification and password recovery to the Folio workspace. Use the [repository README](../README.md) for local setup and the [progress log](PROGRESS.md) for verification results.
 
 | Document | Contents |
 | --- | --- |
@@ -14,6 +14,7 @@ Sprint 4 adds immutable versions, document and folder ACLs, group sharing, archi
 | [Sprint plan](sprint-plan.md) | Sprint boundaries, dependencies, and exit criteria |
 | [Frontend experience](frontend.md) | Sprint 4.5 startup, shortcuts, screenshots and supported actions |
 | [MVP demonstration](mvp-demo.md) | Two-browser walkthrough, upgrade steps and expected outcomes |
+| [Security assessment](security-assessment.md) | Sprint 5 review findings, test evidence, deployment risks and manual verification plan |
 | [Threat model](threat-model.md) | Authorization matrix, reviewed cases and mitigations |
 | [Administrative recovery](recovery-policy.md) | Lost ownership, reactivation and exception policy |
 | [Known limitations](limitations.md) | Remaining data, availability and release risks |

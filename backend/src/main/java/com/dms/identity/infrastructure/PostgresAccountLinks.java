@@ -42,9 +42,11 @@ class PostgresAccountLinks implements AccountLinkStore {
         jdbc.sql("UPDATE dms.users SET password_hash=:hash WHERE id=:user")
                     .param("user", user).param("hash", encoded).update();
         jdbc.sql("""
-                    UPDATE dms.auth_sessions SET revoked_at=now(), revoke_reason='PASSWORD_RESET'
-                    WHERE user_id=:user AND revoked_at IS NULL
-                    """).param("user", user).update();
+                    WITH closed AS (UPDATE dms.auth_sessions SET revoked_at=now(), revoke_reason='PASSWORD_RESET'
+                    WHERE user_id=:user AND revoked_at IS NULL RETURNING user_id)
+                    INSERT INTO dms.organization_events(id,actor_id,action,request_id)
+                    SELECT gen_random_uuid(),user_id,'SESSION_REVOKED_PASSWORD_RESET',:request FROM closed
+                    """).param("request", com.dms.audit.application.Correlation.id()).param("user", user).update();
     }
 
     @Override public void finish(UUID user) {

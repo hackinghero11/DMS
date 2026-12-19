@@ -1,30 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { Advanced, Governance, type Classification, type FilterValues } from './governance';
 import { Modal, useWorkspace, preference, remember } from './workspace';
 import { Archive, ArrowDownAZ, ChevronRight, Download, Ellipsis, Files, FileText, FolderInput, FolderOpen,
-  FolderPlus, History as HistoryIcon, Image as ImageIcon, Info, LayoutGrid, List, Pencil, Trash2, Upload, UserPlus, Users, X } from 'lucide-react';
+  SlidersHorizontal, FolderPlus, History as HistoryIcon, Image as ImageIcon, Info, LayoutGrid, List, Pencil, Trash2, Upload, UserPlus, Users, X } from 'lucide-react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { authorizedDownload, authorizedRequest, authorizedUpload, RequestError } from './auth-api';
 
 type Permission = 'READ' | 'WRITE' | 'DELETE' | 'SHARE' | 'MANAGE_PERMISSIONS' | 'EDIT';
 type Access = { owned: boolean; permissions: Permission[] };
 type Folder = Access & { id: string; parentId: string | null; name: string };
-type FileItem = Access & { id: string; folderId: string | null; filename: string; originalFilename: string;
+type FileItem = Access & { classification: Classification; tags:string[]; id: string; folderId: string | null; filename: string; originalFilename: string;
   contentType: string; sizeBytes: number; sha256: string; createdAt: string; modifiedAt: string; status: string };
 type Page<T> = { items: T[]; nextOffset: number | null };
-type Target = Access & { id: string; name: string; kind: 'documents' | 'folders'; parentId?: string | null };
+type Target = Access & { id: string; name: string; kind: 'documents' | 'folders'; classification?:Classification; parentId?: string | null };
 type Edit = { action: 'rename' | 'move' | 'metadata' | 'versions' | 'sharing'; target: Target };
 const size = 25;
 
 function message(error: unknown) {
   if (error instanceof RequestError) {
     if (error.status === 404) return 'This file or folder is unavailable.';
-    if (error.status === 409) return 'The folder is not empty, the name is in use, or the destination is invalid.';
+    if (error.status === 429) return 'Request limit reached. Wait a minute before trying again.';
+    if (error.status === 422) return 'Upload blocked by security policy. The file was not published.';
+    if (error.status === 409) return 'Check the name, folder contents, destination and sharing policy.';
     if (error.status === 413) return 'The file exceeds the upload limit.';
     if (error.status === 415) return 'The file type does not match a supported extension.';
-    if (error.status === 400) return 'Check the file or folder name and try again.';
+    if (error.status === 400) return 'Check names, filter values and date ranges and try again.';
     if (error.status === 401) return 'Your session expired. Sign in again.';
-    if (error.status === 503) return 'Storage is temporarily unavailable. Try again later.';
+    if (error.status === 503) return 'Storage or security checks are temporarily unavailable. Try again later.';
   }
   return 'The request could not be completed.';
 }
@@ -67,7 +70,9 @@ export function DocumentExplorer() {
   const { org = '' } = useParams();
   const [params] = useSearchParams();
   const { query } = useWorkspace();
-  return <Explorer key={org + params.toString() + query} org={org} shared={params.get('shared') === 'true'} />;
+  const [filters, apply] = useState<FilterValues>({});
+  return <Explorer key={org + params.toString() + query + JSON.stringify(filters)} org={org} shared={params.get('shared') === 'true'}
+    filters={filters} apply={apply} />;
 }
 
 function bytes(n: number) {
@@ -102,7 +107,9 @@ function Actions({ left, top, close, children }: {
     }}>{children}</dialog>;
 }
 
-function Explorer({ org, shared }: { org: string; shared: boolean }) {
+function Explorer({ org, shared, filters, apply }: { org: string; shared: boolean; filters: FilterValues; apply: (filters:FilterValues)=>void }) {
+  const [filterDialog, setFilterDialog] = useState(false);
+  const filtered = Object.keys(filters).length > 0;
   const base = '/api/v1/organizations/' + encodeURIComponent(org);
   const [params, setParams] = useSearchParams();
   const folder = params.get('folder');
@@ -127,12 +134,12 @@ function Explorer({ org, shared }: { org: string; shared: boolean }) {
   useEffect(() => () => { alive.current = false; }, []);
   const { data: crumbs, error: crumbError } = useResource<Folder[]>(base + '/folders/breadcrumbs' + locationQuery(folder), revision);
   const common = new URLSearchParams({ shared: String(shared), limit: String(size) });
-  if (folder && !query) common.set('folder', folder);
+  if (folder && !query && !filtered) common.set('folder', folder);
   const folders = useResource<Page<Folder>>(base + '/folders?' + common + '&offset=' + folderOffset, revision);
   const files = useResource<Page<FileItem>>(base + '/documents?' + common + '&' +
-    new URLSearchParams({sort, q: query, offset: String(fileOffset)}), revision);
+    new URLSearchParams({...filters, sort, q: query, offset: String(fileOffset)}), revision);
   const current = crumbs?.at(-1);
-  const canUpload = !query && (folder ? current?.permissions.includes('WRITE') : !shared);
+  const canUpload = !filtered && !query && (folder ? current?.permissions.includes('WRITE') : !shared);
   const canCreate = canUpload && (!folder || current?.owned);
   const path = (target: Target) => base + '/' + target.kind + '/' + target.id;
   function navigate(next: string | null) {
@@ -194,11 +201,11 @@ function Explorer({ org, shared }: { org: string; shared: boolean }) {
         <button onClick={() => show('metadata')}><Info/>Metadata</button>
         <button onClick={() => show('versions')}><HistoryIcon/>Version history</button>
       </> : <button onClick={() => navigate(target.id)}><FolderOpen/>Open</button>}
-      {(permissions.includes('SHARE') || permissions.includes('MANAGE_PERMISSIONS')) &&
+      {target.classification!=='RESTRICTED' && (permissions.includes('SHARE') || permissions.includes('MANAGE_PERMISSIONS')) &&
         <button onClick={() => show('sharing')}><UserPlus/>Share</button>}
       {permissions.includes('WRITE') && (doc || owned || target.parentId) &&
         <button onClick={() => show('rename')}><Pencil/>Rename</button>}
-      {owned && <button onClick={() => show('move')}><FolderInput/>Move</button>}
+      {owned && target.classification!=='CONFIDENTIAL' && target.classification!=='RESTRICTED' && <button onClick={() => show('move')}><FolderInput/>Move</button>}
       {permissions.includes('DELETE') && <button className="danger" onClick={() => setConfirm([target])}>
         {doc ? <Archive/> : <Trash2/>}{doc ? 'Archive' : 'Delete'}</button>}
     </>;
@@ -216,7 +223,7 @@ function Explorer({ org, shared }: { org: string; shared: boolean }) {
         onChange={() => select(checked ? selected.filter(t => t.id !== target.id || t.kind !== target.kind) : [...selected,target])}/>
       <button className="item" title={target.name} aria-label={(file ? 'Details for ' : 'Open ') + target.name}
         onClick={() => file ? setEdit({action:'metadata',target}) : navigate(target.id)}>
-        <span className="visual">{file ? <FileMark file={file}/> : <span className="folder-mark"/>}</span>
+        <span className="visual">{file && file.classification!=='INTERNAL' && <span className="tier">{file.classification}</span>}{file ? <FileMark file={file}/> : <span className="folder-mark"/>}</span>
         <span className="item-name"><strong>{target.name}</strong>
           {file && <small><span>{bytes(file.sizeBytes)}</span><span>{date}</span></small>}</span>
         <span className={'access' + (target.owned ? ' personal' : '')} title={target.permissions.join(', ')}>
@@ -240,20 +247,27 @@ function Explorer({ org, shared }: { org: string; shared: boolean }) {
     onDragLeave={e => {if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false);}}
     onDrop={e => {e.preventDefault();setDrag(false);upload(e.dataTransfer.files);}}>
     {drag && <div className="drop"><Upload/>Drop files to upload</div>}
-    {folder && <nav className="crumbs" aria-label="Folder breadcrumbs">
+    {folder && !filtered && <nav className="crumbs" aria-label="Folder breadcrumbs">
       <button aria-label="Root" onClick={() => navigate(null)}>{title}</button>
       {crumbs?.map(c => <span key={c.id}><ChevronRight/><button aria-current={c.id === folder ? 'location' : undefined}
         onClick={() => navigate(c.id)}>{c.name}</button></span>)}
     </nav>}
     <div className="heading">
-      <h1>{query ? 'Results for “'+query+'”' : current?.name || title}</h1>
+      <h1>{query ? 'Results for “'+query+'”' : filtered ? 'Filtered files' : current?.name || title}</h1>
       <div className="actions">
+        <button aria-label="Search filters" onClick={() => setFilterDialog(true)}><SlidersHorizontal/>Filters</button>
         {canCreate && <button onClick={() => { close(); setCreating(true); }} disabled={busy}><FolderPlus/>New folder</button>}
         {canUpload && <><input hidden multiple type="file" ref={picker} aria-label="Choose a file" accept=".pdf,.png,.jpg,.jpeg,.txt"
           onChange={e => { if (e.target.files) upload(e.target.files); e.target.value=''; }}/>
           <button className="primary" disabled={busy} onClick={() => picker.current?.click()}><Upload/>Upload</button></>}
       </div>
     </div>
+    {filtered && <div className="actions filter-chips">{Object.entries(filters).map(([k,v]) =>
+      <button key={k} onClick={() => {const next = {...filters};delete next[k];apply(next);}}>{k} · {v}<X/></button>)}
+      <button onClick={() => apply({})}>Clear filters</button></div>}
+    {filterDialog && <Modal close={() => setFilterDialog(false)} title="Search filters">
+      <Advanced values={filters} apply={next => {setFilterDialog(false); apply(next);}}/>
+    </Modal>}
     {current && !current.owned && canUpload && <p>Uploads belong to the folder owner and inherit this folder’s access.</p>}
     {progress && <div role="status">Uploading {progress.index} of {progress.count} <progress max={100} value={progress.value}/> {progress.value}%</div>}
     {crumbError && <p role="alert">{crumbError}</p>}
@@ -262,7 +276,7 @@ function Explorer({ org, shared }: { org: string; shared: boolean }) {
       {selected.length > 0 ? <div className="selection">
         <button className="icon" aria-label="Clear selection" onClick={() => select([])}><X/></button>
         {selected.length} selected
-        {selected.every(t => t.owned && t.kind === 'documents') &&
+        {selected.every(t => t.owned && t.kind === 'documents' && t.classification!=='CONFIDENTIAL' && t.classification!=='RESTRICTED') &&
           <button disabled={busy} onClick={() => setMoving(true)}><FolderInput/>Move selected</button>}
         {selected.every(t=>t.permissions.includes('DELETE')) && <button disabled={busy} onClick={() => setConfirm(selected)}><Trash2/>Remove selected</button>}
       </div> : <label className="select-page"><input type="checkbox" checked={false}
@@ -279,7 +293,7 @@ function Explorer({ org, shared }: { org: string; shared: boolean }) {
           onClick={() => {setView(v);remember('view',v);}}>{v==='grid'?<LayoutGrid/>:<List/>}</button>)}</div>
       </div>
     </div>
-    {!query && <section aria-label="Folders"><h2>Folders</h2>
+    {!query && !filtered && <section aria-label="Folders"><h2>Folders</h2>
       {folders.error ? <p role="alert">{folders.error}</p> : !folders.data ? <div className="skeleton" role="status" aria-label="Loading folders"/> :
         <>{folders.data.items.length ? <ul className="tiles folders">{folders.data.items.map(f => tile({...f,kind:'folders'}))}</ul>
           : <div className="empty-line"><FolderOpen/>No folders here</div>}
@@ -328,7 +342,7 @@ function Explorer({ org, shared }: { org: string; shared: boolean }) {
         void change(() => authorizedRequest(path(edit.target) + (edit.target.kind === 'folders' ? '/parent' : '/folder'),
           'PUT', { folderId: destination }), 'Moved.')} />}
       {edit.action === 'versions' && <History path={path(edit.target)} editable={edit.target.permissions.some(p => p === 'WRITE' || p === 'EDIT')} revision={revision} refresh={() => {reload(); notify('Version uploaded.');}} />}
-      {edit.action === 'metadata' && <Metadata path={path(edit.target)} />}
+      {edit.action === 'metadata' && <Metadata path={path(edit.target)} saved={() => {close();reload();notify('Classification and tags saved.');}} />}
     </Modal>}
   </main>;
 }
@@ -459,7 +473,7 @@ function Sharing({ base, org, path, target, close }: {
     {data && (recipient ? <>
       <h3 className="recipient"><Users/>{recipient.label}</h3>
       <fieldset disabled={busy}><legend>Permissions</legend>
-        {data.delegable.filter(p => recipient.subjectType === 'USER' || !['SHARE','MANAGE_PERMISSIONS'].includes(p))
+        {data.delegable.filter(p => (target.classification!=='CONFIDENTIAL' && recipient.subjectType === 'USER') || !['SHARE','MANAGE_PERMISSIONS'].includes(p))
           .map(p => <label key={p}><input type="checkbox" checked={rights.includes(p)} disabled={p === 'READ'}
             onChange={e => setRights(e.target.checked ? [...rights.filter(r => r !== 'EDIT'), p] : rights.filter(r => r !== p))} />
             {descriptions[p]}</label>)}
@@ -482,7 +496,7 @@ function Sharing({ base, org, path, target, close }: {
         {data.nextOffset !== null && <button disabled={busy} onClick={() => setOffset(data.nextOffset!)}>Next grants</button>}
       </div>
       <h3>Add or replace a grant</h3>
-      <RecipientPicker base={base} org={org} owner={target.owned} select={pick} />
+      <RecipientPicker base={base} org={org} owner={target.owned && target.classification!=='CONFIDENTIAL'} select={pick} />
     </>)}
   </dialog>;
 }
@@ -508,11 +522,11 @@ function Destination({ base, target, pending, onMove }: {
   </>;
 }
 
-function Metadata({ path }: { path: string }) {
+function Metadata({ path, saved }: { path: string; saved:()=>void }) {
   const { data, error } = useResource<FileItem>(path);
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p role="status">Loading metadata…</p>;
-  return <dl>
+  return <><Governance file={data} path={path} saved={saved}/><dl>
     <dt>Access</dt><dd>{data.owned ? 'Owner' : data.permissions.join(' · ')}</dd>
     <dt>Filename</dt><dd>{data.filename}</dd>
     <dt>Original filename</dt><dd>{data.originalFilename}</dd>
@@ -522,7 +536,7 @@ function Metadata({ path }: { path: string }) {
     <dt>Created</dt><dd>{new Date(data.createdAt).toLocaleString()}</dd>
     <dt>Modified</dt><dd>{new Date(data.modifiedAt).toLocaleString()}</dd>
     <dt>Status</dt><dd>{data.status}</dd>
-  </dl>;
+  </dl></>;
 }
 
 type SaveHandle = { createWritable(): Promise<WritableStream<Uint8Array>> };

@@ -4,7 +4,7 @@ Use two separate browser profiles or a regular window and a private window. Two 
 
 ## Start the app
 
-For a new checkout follow [local setup](../README.md#run-locally). For an existing Compose development installation using the same local volumes, take a paired backup of the database and storage before upgrading. Use the existing private `.env` and keep the same Compose project name. Stop old backend instances before V6 runs. From the repository root in PowerShell, after installing the dependencies in the README, run the following.
+For a new checkout follow [local setup](../README.md#run-locally). For an existing Compose development installation using the same local volumes, take a paired backup of the database and storage before upgrading. Use the existing private `.env` and keep the same Compose project name. Stop old backend instances before upgrading to V7. Verify the [PostgreSQL extension](database.md#v7-governance) is available. From the repository root in PowerShell, after installing the dependencies in the README, run the following.
 
 ```powershell
 docker compose -f compose.yaml -f compose.backend.yaml stop backend

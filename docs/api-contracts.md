@@ -63,7 +63,7 @@ All paths below are relative to `/api/v1/organizations/{organizationId}` and req
 | GET /documents/{id}/content | Streams the document with its validated media type, Content-Length, attachment and no-sniff headers, and no-store. |
 | DELETE /documents/{id} | Returns `204` after archival. The document and all versions are hidden and their bytes are retained. |
 
-Folders contain `id`, nullable `parentId`, and `name`. Document metadata contains `id`, nullable `folderId`, `filename`, `originalFilename`, `contentType`, `sizeBytes`, `sha256`, `createdAt`, `modifiedAt`, and `status`. Available metadata omits the provider and key.
+Folders contain `id`, nullable `parentId`, and `name`. Document metadata contains `id`, nullable `folderId`, `filename`, `originalFilename`, `contentType`, `sizeBytes`, `sha256`, `createdAt`, `modifiedAt`, `classification`, `tags`, and `status`. Available metadata omits the provider and key.
 
 List responses use `{ items, nextOffset }`. The default limit is 25 and the maximum is 100. Offset is bounded from 0 to 1,000,000. Document sort values are `NAME` by default, `NEWEST`, `OLDEST`, and `SIZE` for largest first. Folder listing sorts by name. UUIDs break sort ties.
 
@@ -114,4 +114,21 @@ Paths below are relative to `/api/v1/organizations/{org}/documents/{id}`. File c
 | DELETE /grants/{user} | Owner-only revocation. Returns `204`, including an already absent grant. |
 | DELETE (document path) | DELETE authorization archives the document and its entire history. Returns `204`. Subsequent reads and mutations return `404`. |
 
-A version retry with the same actor, document, request key, filename and checksum returns the original version after reauthorization. A different payload for an accepted key returns `409`. Key bindings last for the retained version. Synchronous publication preserves the Sprint 3 multipart contract. Initial uploads continue to return `201`. Malware scan jobs and the audit feed belong to Sprint 5.
+A version retry with the same actor, document, request key, filename and checksum returns the original version after reauthorization. A different payload for an accepted key returns `409`. Key bindings last for the retained version. Synchronous publication preserves the Sprint 3 multipart contract. Initial uploads continue to return `201`. When enabled, scanning runs synchronously before publication.
+
+## Sprint 5 governance and audit
+
+Paths below are relative to `/api/v1/organizations/{org}`. Supply a bearer token and the existing CSRF cookie/header for mutations. The response header `X-Request-Id` matches the UUID in API problems. Rate limits can return 429 with Retry-After. Uploads can return 422 for security policy rejection or 503 for unavailable checks. Treat both as unpublished.
+
+| Request | Contract |
+| --- | --- |
+| GET /documents | Keep the existing sort, folder, shared, limit and offset options. Add `tag` (32), `owner` (254, email), `fileType` (80, detected MIME type), `classification`, `createdFrom`, `createdTo`, `modifiedFrom`, `modifiedTo`. |
+| PUT /documents/{id}/governance | Owner replaces both fields with e.g. `{"classification":"CONFIDENTIAL","tags":["board","planning"]}`. Returns 200 and metadata. Non-owners receive 404. An incompatible folder, move or grant yields 409 for an otherwise authorized caller. |
+| GET /audit | Requires active OWNER. Returns `{items,nextOffset}` newest first by event time and ID. Optional filters are exact `action` (1–40 uppercase letters or underscores), `actor` (UUID), and `outcome` (SUCCESS, DENIED, FAILURE). Active non-owners receive 403 and nonmembers 404. |
+| GET /audit?export=true | Same filters, authorization and page shape, as an application/json attachment named folio-audit.json. Export pages independently. Concurrent events, including export events, can shift subsequent offsets. |
+
+Both lists default to limit 25 (1–100) and offset 0 (0–1,000,000). Lookahead uses visible rows only. No facet counts, suggestions or owner directory are returned. Nonblank `q` or any advanced filter searches the whole authorized view, including descendants. Omit folder for a global search. A supplied folder still requires access. Conditions combine with AND. Filename matching is a case-insensitive literal substring. Tag and owner email use case-insensitive equality, MIME and level use exact equality. Dates are inclusive UTC calendar dates in YYYY-MM-DD. Reversed ranges return 400.
+
+Levels are PUBLIC, INTERNAL, CONFIDENTIAL and RESTRICTED. Send 0–12 tags with 1–32 ASCII letters, digits, spaces, underscores or hyphens each, starting with a letter or digit. Tags are trimmed, lowercased, deduplicated and sorted. Send [] to clear. See [classification policy](security.md#document-classification) before tightening a level.
+
+Audit items contain `id`, `organizationId`, `actorId`, `action`, `resourceType`, nullable `subjectId`, `occurredAt`, `outcome` and `requestId` (null on legacy entries). Example actions include ROLE_CHANGED, DOCUMENT_UPLOADED, DOCUMENT_CLASS_RESTRICTED, DOCUMENT_TAGS_CHANGED, DOCUMENT_GRANT_SET, DOCUMENT_GRANT_REVOKED, DOWNLOAD_AUTHORIZED and SCAN_BLOCKED. Tenant views omit global login and session activity and all inaccessible resource events.

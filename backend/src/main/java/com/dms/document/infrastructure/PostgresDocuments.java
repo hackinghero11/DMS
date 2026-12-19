@@ -15,7 +15,7 @@ import org.springframework.stereotype.Repository;
 class PostgresDocuments implements DocumentStore {
     private static final String OWNED = " organization_id = :org AND owner_id = :owner ";
     private static final String ITEM = """
-            id, folder_id, filename, original_filename, content_type, size_bytes, sha256, created_at, modified_at, status, owned, rights
+            id, folder_id, filename, original_filename, content_type, size_bytes, sha256, created_at, modified_at, status, owned, rights, classification, array_to_string(tags, ',') AS tag_text
             """;
     private static final String LOCATION = "organization_id, id, storage_provider, storage_key";
 
@@ -125,7 +125,12 @@ class PostgresDocuments implements DocumentStore {
     }
 
     private JdbcClient.StatementSpec visible(String sql, Scope scope) {
-        return jdbc.sql(sql.replace("@visible", " dms.visible_documents(:org,:actor) WHERE true "))
+        return jdbc.sql(sql.replace("@visible", """
+                (SELECT v.*, m.classification, m.tags, u.email AS owner_email
+                 FROM dms.visible_documents(:org,:actor) v
+                 JOIN dms.documents m ON m.organization_id=:org AND m.id=v.id AND m.status='AVAILABLE'
+                 JOIN dms.users u ON u.id=m.owner_id) catalog WHERE true
+                """))
                 .param("org",scope.organization()).param("actor",scope.actor());
     }
 
@@ -142,9 +147,35 @@ class PostgresDocuments implements DocumentStore {
     }
 
     @Override
-    public List<Item> documents(Scope scope, UUID folder, String search, Sort sort, boolean shared, int limit, int offset) {
-        String criteria = search.isEmpty() ? "folder_id IS NOT DISTINCT FROM CAST(:folder AS uuid)"
-                : "position(lower(:search) in lower(filename)) > 0";
+    public List<Item> documents(Scope scope, UUID folder, String search, Filters filters, Sort sort, boolean shared, int limit, int offset) {
+        var criteria = new StringBuilder("true");
+        var args = new java.util.HashMap<String,Object>();
+        if (search.isEmpty() && !filters.active()) {
+            criteria.append(" AND folder_id IS NOT DISTINCT FROM CAST(:folder AS uuid)");
+            args.put("folder", folder);
+        }
+        if (!search.isEmpty()) {
+            criteria.append(" AND lower(filename) LIKE lower(:pattern) ESCAPE '!'");
+            args.put("pattern", "%" + search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%");
+        }
+        if (filters.tag()!=null) {
+            criteria.append(" AND tags @> ARRAY[lower(:tag)]");
+            args.put("tag", filters.tag().strip());
+        }
+        if (filters.owner()!=null) {
+            criteria.append(" AND owner_email=lower(:ownerEmail)");
+            args.put("ownerEmail", filters.owner().strip());
+        }
+        if (filters.classification()!=null) {
+            criteria.append(" AND classification=:tier");
+            args.put("tier", filters.classification().name());
+        }
+        if (filters.fileType()!=null) {
+            criteria.append(" AND content_type=:mime");
+            args.put("mime", filters.fileType());
+        }
+        dates(criteria, args, "created_at", filters.createdFrom(), filters.createdTo());
+        dates(criteria, args, "modified_at", filters.modifiedFrom(), filters.modifiedTo());
         String order = switch (sort) {
             case NAME -> "lower(filename), id";
             case NEWEST -> "created_at DESC, id DESC";
@@ -154,9 +185,37 @@ class PostgresDocuments implements DocumentStore {
         var query = visible("SELECT " + ITEM + " FROM @visible AND (NOT :shared OR NOT owned) AND "
                 + criteria + " ORDER BY " + order + " LIMIT :limit OFFSET :offset", scope)
                 .param("shared",shared).param("limit", limit).param("offset", offset);
-        if (search.isEmpty()) query.param("folder", folder);
-        else query.param("search", search);
-        return query.query(Item.class).list();
+        return query.params(args).query(Item.class).list();
+    }
+
+    private static void dates(StringBuilder sql, java.util.Map<String,Object> args, String column,
+                              java.time.LocalDate from, java.time.LocalDate to) {
+        if (from != null && to != null && from.isAfter(to)) throw new Rejected(Failure.INVALID);
+        if (from != null) {
+            sql.append(" AND ").append(column).append(" >= :").append(column).append("_from");
+            args.put(column+"_from",from.atStartOfDay().atOffset(java.time.ZoneOffset.UTC));
+        }
+        if (to != null) {
+            sql.append(" AND ").append(column).append(" < :").append(column).append("_to");
+            args.put(column+"_to",to.plusDays(1).atStartOfDay().atOffset(java.time.ZoneOffset.UTC));
+        }
+    }
+
+    @Override
+    public int govern(Scope scope, UUID id, Classification tier, List<String> tags) {
+        int revoked = 0;
+        if (tier == Classification.RESTRICTED || tier == Classification.CONFIDENTIAL) {
+            revoked = scoped("""
+                    UPDATE dms.resource_grants SET rights=0
+                    WHERE organization_id=:org AND document_id=:id AND rights>0
+                    AND (:restricted OR subject_type<>'USER' OR delegated OR (rights & 24)<>0)
+                    """,scope).param("id",id).param("restricted",tier==Classification.RESTRICTED).update();
+        }
+        owned("""
+                UPDATE dms.documents SET classification=:tier,tags=string_to_array(:labels,','),modified_at=now()
+                WHERE @owned AND id=:id AND status='AVAILABLE'
+                """,scope).param("id",id).param("tier",tier.name()).param("labels",String.join(",",tags)).update();
+        return revoked;
     }
 
     @Override

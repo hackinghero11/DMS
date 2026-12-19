@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doReturn;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -58,6 +59,7 @@ class DocumentFlowIT {
     @Autowired ObjectProvider<S3Client> s3;
     @Autowired List<StorageService> providers;
     @MockitoSpyBean LocalStorageService local;
+    @MockitoSpyBean com.dms.document.application.UploadScanner scanner;
 
     @BeforeAll
     void ensurePrivateTestBucket() {
@@ -538,6 +540,108 @@ class DocumentFlowIT {
                     """).param("org",orgId(org)).param("actor",UUID.fromString(owner.id())).param("file",orgId(path))
                     .query(Integer.class).single()).isEqualTo(3);
         }
+    }
+
+    @Test
+    void governanceRestrictsSharingSearchAndDowngrades() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var peer = join(owner,org);
+        var other = join(owner,org);
+        String doc = file(owner,org,null,"plan.txt");
+        String governance = doc+"/governance";
+        String everyone = doc+"/permissions/ORGANIZATION/"+orgId(org);
+        String user = doc+"/permissions/USER/"+peer.id();
+        var restricted = Map.of("classification","RESTRICTED","tags",List.of("Finance","board","BOARD"));
+        jsonCall("PUT",governance,owner,Map.of("classification","PUBLIC","tags",List.of()),200);
+        jsonCall("GET",doc,peer,null,404);
+        jsonCall("GET",doc,null,null,401);
+        grant(owner,everyone,204,"READ");
+        grant(owner,user,204,"WRITE");
+        jsonCall("PUT",governance,peer,restricted,404);
+        jsonCall("PUT",governance,owner,Map.of("classification","CONFIDENTIAL","tags",List.of("Finance")),200);
+        jsonCall("GET",doc,peer,null,200);
+        jsonCall("GET",doc,other,null,404);
+        assertThat(jsonCall("GET",doc+"/permissions",owner,null,200).path("delegable").toString())
+                .contains("READ","WRITE","DELETE").doesNotContain("SHARE","MANAGE_PERMISSIONS");
+        grant(owner,everyone,409,"READ");
+        grant(owner,user,409,"SHARE");
+        String privateFolder = folder(owner,org,null,"Plans");
+        jsonCall("PUT",doc+"/folder",owner,Map.of("folderId",privateFolder),409);
+        var saved = jsonCall("PUT",governance,owner,restricted,200);
+        assertThat(saved.path("tags").size()).isEqualTo(2);
+        assertThat(jsonCall("GET",doc+"/permissions",owner,null,200).path("delegable").size()).isZero();
+        jsonCall("GET",doc+"/content",peer,null,404);
+        jsonCall("PUT",governance,peer,Map.of("classification","PUBLIC","tags",List.of()),404);
+        grant(owner,user,409,"READ");
+        String query = org+"/documents?q=plan&tag=Finance&owner="+owner.email()+"&classification=RESTRICTED"
+                +"&fileType=text/plain&createdFrom=2020-01-01&modifiedTo=2100-01-01&limit=1";
+        var matches = jsonCall("GET",query,owner,null,200);
+        assertThat(matches.path("items").size()).isOne();
+        assertThat(matches.toString()).doesNotContain("tagText","ownerEmail","storageKey");
+        assertThat(jsonCall("GET",query.replace("Finance","unrelated"),owner,null,200).path("items").size()).isZero();
+        var hidden = jsonCall("GET",query,peer,null,200);
+        assertThat(hidden.path("items").size()).isZero();
+        assertThat(hidden.path("nextOffset").isNull()).isTrue();
+        jsonCall("GET",org+"/documents?modifiedFrom=2025-01-01&modifiedTo=2024-01-01",owner,null,400);
+        jsonCall("PUT",governance,owner,Map.of("classification","PUBLIC","tags",List.of("<invalid>")),400);
+        jsonCall("PUT",governance,owner,Map.of("classification","INTERNAL","tags",List.of()),200);
+        jsonCall("GET",doc,peer,null,404);
+        jsonCall("PUT",doc+"/folder",owner,Map.of("folderId",privateFolder),200);
+        jsonCall("PUT",governance,owner,restricted,409);
+    }
+
+    @Test
+    void auditIsAppendOnlyAndFiltersPrivateObjectsBeforePagingAndExport() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var author = join(owner,org);
+        String secret = file(author,org,null,"secret.txt");
+        String visible = file(owner,org,null,"visible.txt");
+        String audit = org+"/audit";
+        jsonCall("GET",audit,author,null,403);
+        jsonCall("GET",audit+"?export=true",author,null,403);
+        jsonCall("GET",audit,account(),null,404);
+        jsonCall("PUT",org+"/members/"+author.id()+"/role",owner,Map.of("role","ADMIN"),204);
+        jsonCall("GET",audit+"?export=true",author,null,403);
+        assertThat(jsonCall("GET",audit+"?action=ROLE_CHANGED",owner,null,200).toString()).contains(author.id());
+        var denied = send("GET",secret+"/content",owner,null,null);
+        assertThat(denied.statusCode()).isEqualTo(404);
+        assertThat(denied.headers().firstValue("Referrer-Policy")).contains("no-referrer");
+        String correlation = denied.headers().firstValue("X-Request-Id").orElseThrow();
+        assertThat(json.readTree(denied.body()).path("requestId").asString()).isEqualTo(correlation);
+        var page = jsonCall("GET",audit+"?action=DOCUMENT_UPLOADED&limit=1",owner,null,200);
+        assertThat(page.path("items").size()).isOne();
+        assertThat(page.path("nextOffset").isNull()).isTrue();
+        assertThat(page.toString()).contains(orgId(visible).toString());
+        var download = send("GET",audit+"?export=true",owner,null,null);
+        assertThat(download.statusCode()).isEqualTo(200);
+        assertThat(download.headers().firstValue("Content-Disposition").orElseThrow()).contains("attachment");
+        assertThat(new String(download.body(),StandardCharsets.UTF_8)).contains(correlation,"DOWNLOAD_ATTEMPT")
+                .doesNotContain(orgId(secret).toString(),"secret.txt","visible.txt",owner.access());
+        assertThat(jsonCall("GET",audit+"?outcome=DENIED&actor="+owner.id(),owner,null,200).toString()).contains(correlation);
+        assertThat(jdbc.sql("SELECT has_table_privilege(current_user,'dms.organization_events','UPDATE')").query(Boolean.class).single()).isFalse();
+        assertThat(jdbc.sql("SELECT count(*) FROM dms.organization_events WHERE actor_id=:id AND action='LOGIN' AND request_id IS NOT NULL")
+                .param("id",UUID.fromString(author.id())).query(Integer.class).single()).isOne();
+    }
+
+    @Test
+    void throttleAndQuarantinePreventPublication() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        doReturn(true).when(scanner).requireClean(any());
+        String path = file(owner,org,null,"safe.txt");
+        assertThat(jsonCall("GET",org+"/audit?action=DOCUMENT_SCAN_CLEAN",owner,null,200).path("items").size()).isOne();
+        redis.opsForValue().set("dms:auth:download:"+owner.id(),"120",Duration.ofMinutes(1));
+        jsonCall("GET",path+"/content",owner,null,429);
+        doThrow(new com.dms.document.application.DocumentModels.Rejected(
+                com.dms.document.application.DocumentModels.Failure.BLOCKED)).when(scanner).requireClean(any());
+        upload(owner,org+"/documents","blocked.txt","text/plain","example".getBytes(),422);
+        upload(owner,path+"/versions","blocked.txt","text/plain","example".getBytes(),422);
+        assertThat(jsonCall("GET",org+"/documents?q=blocked",owner,null,200).path("items").size()).isZero();
+        assertThat(jsonCall("GET",path+"/versions",owner,null,200).path("items").size()).isOne();
+        redis.opsForValue().set("dms:auth:upload:"+owner.id(),"60",Duration.ofMinutes(1));
+        upload(owner,org+"/documents","limited.txt","text/plain","example".getBytes(),429);
     }
 
     private void forceCleanup(String org) {

@@ -62,6 +62,7 @@ class AuthFlowIT {
         Csrf csrf = csrf();
         register(email, password, csrf);
         var login = login(email.toUpperCase(Locale.ROOT), password, csrf);
+        assertAuthAudit(login, "LOGIN", "SUCCESS");
         String access = access(login);
         var me = get("/me", access);
         assertThat(me.statusCode()).isEqualTo(200);
@@ -110,6 +111,7 @@ class AuthFlowIT {
         var unknown = post("/login", csrf, null, credentials(newEmail(), newPassword()));
         assertThat(existing.statusCode()).isEqualTo(401);
         assertThat(unknown.statusCode()).isEqualTo(401);
+        assertAuthAudit(unknown, "LOGIN", "DENIED");
         assertThat(json.readTree(existing.body()).path("title"))
                 .isEqualTo(json.readTree(unknown.body()).path("title"));
         assertThat(existing.headers().allValues("Set-Cookie")).isEmpty();
@@ -182,6 +184,7 @@ class AuthFlowIT {
         String refresh = refreshCookie(login);
         var logout = post("/logout", csrf, refresh, null);
         assertThat(logout.statusCode()).isEqualTo(204);
+        assertAuthAudit(logout, "SESSION_REVOKED_LOGOUT", "SUCCESS");
         assertThat(setCookie(logout, REFRESH_COOKIE).contains("Max-Age=0")).isTrue();
         assertThat(post("/logout", csrf, refresh, null).statusCode()).isEqualTo(204);
         assertThat(post("/refresh", csrf, refresh, null).statusCode()).isEqualTo(401);
@@ -305,6 +308,22 @@ class AuthFlowIT {
     }
 
     private static String cookiePair(String cookie) { return cookie.split(";", 2)[0]; }
+    private void assertAuthAudit(HttpResponse<?> response, String action, String outcome) throws Exception {
+        UUID request = UUID.fromString(response.headers().firstValue("X-Request-Id").orElseThrow());
+        // Error responses may reach the client before the response filter finishes.
+        for (int i = 0; i < 100; i++) {
+            int count = jdbc.sql("""
+                    SELECT count(*) FROM dms.organization_events
+                    WHERE organization_id IS NULL AND request_id=:request AND action=:action
+                    AND outcome=:outcome AND (actor_id IS NULL)=:anonymous
+                    """).param("request",request).param("action",action).param("outcome",outcome)
+                    .param("anonymous",outcome.equals("DENIED")).query(Integer.class).single();
+            if (count == 1) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Missing correlated " + action + " event");
+    }
+
     private static String newEmail() { return UUID.randomUUID() + "@example.test"; }
     private static String newPassword() { return UUID.randomUUID().toString(); }
 

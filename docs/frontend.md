@@ -1,10 +1,10 @@
-# Folio workspace · Sprint 4.5
+# Folio workspace · Sprint 5
 
 ## Start on Windows
 
-Start Docker Desktop. Use an existing checkout with a configured private `.env`, local storage, JDK 21+, Node 24 and npm 11. For a fresh setup, follow the [repository setup](../README.md#run-locally) to generate credentials first. Preserve your existing volumes and configuration. If your installation predates Flyway V6, follow the [upgrade instructions](mvp-demo.md#start-the-app) before first launch.
+Start Docker Desktop. Use an existing checkout with a configured private `.env`, local storage, JDK 21+, Node 24 and npm 11. For a fresh setup, follow the [repository setup](../README.md#run-locally) to generate credentials first. Preserve your existing volumes and configuration. If your installation predates Flyway V7, follow the [upgrade instructions](mvp-demo.md#start-the-app) before first launch.
 
-From the project root in PowerShell, run the following. Stop any existing Vite process first. The frontend dependency installation includes the local font and icon packages. No new backend migration or credentials are needed for Sprint 4.5.
+From the project root in PowerShell, run the following. Stop any existing Vite process first. The frontend dependency installation includes the local font and icon packages. V7 runs at backend startup. Check the [PostgreSQL prerequisite](database.md#v7-governance) first. The Sprint 4.5 screenshots below predate the new controls.
 
 ```powershell
 Push-Location backend
@@ -44,3 +44,10 @@ An operation already accepted by the server can complete after navigation. Queue
 ## Browser verification
 
 Use a disposable development stack with Mailpit. After installing dependencies, run `npm.cmd --prefix frontend run build`. In the frontend folder install Chromium with `npx.cmd playwright install chromium` and run `npm.cmd test` with the API proxy target set as above. Set `FOLIO_SCREENSHOTS=1` only for a synthetic local run to regenerate the guide images. The tests create real accounts, memberships and files in the configured test stack.
+
+## Sprint 5 walkthrough
+
+1. Upload a synthetic text file at the root of My files. Open its details and add comma-separated tags. Select a level and save. Review the grant removal warning before selecting CONFIDENTIAL or RESTRICTED. Move nested documents to the root first.
+2. Combine the filename search with **Filters** for tag, owner email, type, class and inclusive UTC dates. Remove a chip or use **Clear filters**. Shared with me also enforces its non-owner filter.
+3. As organization OWNER open **Audit log**, filter by action, actor UUID or outcome and expand an entry for its target and request reference. **Export page** downloads fresh authorized JSON. Store it securely. A private document belonging to another user stays invisible until shared.
+4. If the upload is blocked, do not retry the same file as a different type. If checks are temporarily unavailable, contact the operator or retry after recovery. A throttled request must wait for the rate window.

@@ -23,7 +23,7 @@ public interface DocumentStore {
 
     Optional<Item> document(Scope scope, UUID id);
     Optional<FileLocation> availableFile(Scope scope, UUID id);
-    List<Item> documents(Scope scope, UUID folder, String search, Sort sort, boolean shared, int limit, int offset);
+    List<Item> documents(Scope scope, UUID folder, String search, DocumentModels.Filters filters, Sort sort, boolean shared, int limit, int offset);
     void reserve(Scope scope, FileLocation object, UUID folder, String filename,
                  String type, long size, String checksum, OffsetDateTime deadline);
     boolean lockUpload(Scope scope, UUID id, OffsetDateTime now);
@@ -41,6 +41,7 @@ public interface DocumentStore {
                   UUID subject, int rights, boolean owner);
     List<DocumentModels.Grant> grants(Scope scope, DocumentModels.Resource kind, UUID id,
                                      boolean owner, boolean legacy, int limit, int offset);
+    int govern(Scope scope, UUID id, DocumentModels.Classification classification, List<String> tags);
     void renameDocument(Scope scope, UUID id, String name);
     Optional<FileLocation> claimCleanup(OffsetDateTime now);
     Optional<FileLocation> claimDeletion(Scope scope, UUID id, OffsetDateTime now);

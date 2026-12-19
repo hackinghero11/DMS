@@ -51,9 +51,29 @@ public final class DocumentModels {
     }
 
     public record Folder(UUID id, UUID parentId, String name, boolean owned, @JsonIgnore int rights) implements Visible { }
+    public enum Classification {
+        PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED;
+        boolean privateRoot() { return this == CONFIDENTIAL || this == RESTRICTED; }
+    }
+    public record Filters(@jakarta.validation.constraints.Size(max=32) String tag,
+                          @jakarta.validation.constraints.Size(max=254) String owner,
+                          @jakarta.validation.constraints.Size(max=80) String fileType,
+                          Classification classification,
+                          java.time.LocalDate createdFrom, java.time.LocalDate createdTo,
+                          java.time.LocalDate modifiedFrom, java.time.LocalDate modifiedTo) {
+        public boolean active() {
+            return tag != null || owner != null || fileType != null || classification != null
+                    || createdFrom != null || createdTo != null || modifiedFrom != null || modifiedTo != null;
+        }
+    }
     public record Item(UUID id, UUID folderId, String filename, String originalFilename,
                        String contentType, long sizeBytes, String sha256, OffsetDateTime createdAt,
-                       OffsetDateTime modifiedAt, String status, boolean owned, @JsonIgnore int rights) implements Visible { }
+                       OffsetDateTime modifiedAt, String status, boolean owned, @JsonIgnore int rights,
+                       Classification classification, @JsonIgnore String tagText) implements Visible {
+        @JsonProperty public List<String> tags() {
+            return tagText.isEmpty() ? List.of() : List.of(tagText.split(","));
+        }
+    }
     public record Version(UUID id, int versionNumber, String filename, String contentType, long sizeBytes,
                           String sha256, OffsetDateTime createdAt) { }
     public record Grant(Subject subjectType, UUID subjectId, String label, @JsonIgnore int rights,
@@ -73,7 +93,7 @@ public final class DocumentModels {
     }
     public record FileLocation(UUID organizationId, UUID id, StorageService.Provider storageProvider, UUID storageKey) { }
     public enum Sort { NAME, NEWEST, OLDEST, SIZE }
-    public enum Failure { HIDDEN, INVALID, CONFLICT, TOO_LARGE, UNSUPPORTED }
+    public enum Failure { HIDDEN, INVALID, CONFLICT, TOO_LARGE, UNSUPPORTED, BLOCKED }
 
     public static final class Rejected extends RuntimeException {
         private final Failure failure;

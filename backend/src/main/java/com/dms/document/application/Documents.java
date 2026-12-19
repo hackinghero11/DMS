@@ -24,9 +24,11 @@ public class Documents {
     private final TransactionTemplate transactions;
     private final StorageSettings settings;
     private final Clock clock;
+    private final UploadScanner scanner;
 
     Documents(Organizations organizations, DocumentStore store, DocumentStorage storage,
-              TransactionTemplate transactions, StorageSettings settings, Clock clock) {
+              TransactionTemplate transactions, StorageSettings settings, Clock clock, UploadScanner scanner) {
+        this.scanner = scanner;
         this.organizations = organizations;
         this.store = store;
         this.storage = storage;
@@ -98,15 +100,29 @@ public class Documents {
     }
 
     @Transactional
-    public Page<Item> list(Scope scope, UUID folder, String search, Sort sort, boolean shared, int limit, int offset) {
+    public Page<Item> list(Scope scope, UUID folder, String search, Filters filters, Sort sort, boolean shared, int limit, int offset) {
         authorize(scope, false);
         requireFolder(scope, folder);
-        return Page.from(store.documents(scope, folder, search.strip(), sort, shared, limit + 1, offset), limit, offset);
+        return Page.from(store.documents(scope, folder, search.strip(), filters, sort, shared, limit + 1, offset), limit, offset);
     }
 
     @Transactional
     public Item metadata(Scope scope, UUID id) {
         authorize(scope, false);
+        return item(scope, id);
+    }
+
+    @Transactional
+    public Item govern(Scope scope, UUID id, Classification classification, List<String> input) {
+        authorize(scope, true);
+        Item before = ownedItem(scope, id);
+        if (classification.privateRoot() && before.folderId() != null) throw new Rejected(CONFLICT);
+        var tags = input.stream().map(t -> t.strip().toLowerCase(java.util.Locale.ROOT)).distinct().sorted().toList();
+        if (before.classification() == classification && before.tags().equals(tags)) return before;
+        int removed = store.govern(scope, id, classification, tags);
+        if (removed > 0) event(scope, "DOCUMENT_GRANTS_REVOKED", id);
+        if (before.classification() != classification) event(scope, "DOCUMENT_CLASS_" + classification.name(), id);
+        if (!before.tags().equals(tags)) event(scope, "DOCUMENT_TAGS_CHANGED", id);
         return item(scope, id);
     }
 
@@ -126,6 +142,7 @@ public class Documents {
     public Item move(Scope scope, UUID id, UUID destination) {
         authorize(scope, true);
         Item previous = ownedItem(scope, id);
+        if (destination != null && previous.classification().privateRoot()) throw new Rejected(CONFLICT);
         requireOwnedDestination(scope, destination);
         store.updateDocument(scope, id, destination, previous.filename());
         event(scope, "DOCUMENT_MOVED", id);
@@ -148,6 +165,7 @@ public class Documents {
             return scope;
         });
         try (var payload = UploadPayload.stage(input, filename, settings.maxUploadSize().toBytes())) {
+            boolean scanned = scanner.requireClean(payload.path());
             var object = new FileLocation(scope.organization(), UUID.randomUUID(), storage.defaultProvider(), UUID.randomUUID());
             var prior = transactions.execute(tx -> {
                 authorize(scope, true);
@@ -182,6 +200,7 @@ public class Documents {
                         }
                     }
                     store.addVersion(scope, document, object.id(), key);
+                    if (scanned) event(scope, "DOCUMENT_SCAN_CLEAN", document);
                     event(scope, parent == null ? "DOCUMENT_UPLOADED" : "VERSION_ADDED", document);
                     return new Publication(item(scope, document), findVersion(scope, document, object.id()));
                 });
@@ -262,7 +281,15 @@ public class Documents {
         authorize(scope, false);
         var access = sharing(scope,kind,id,legacy);
         var page = Page.from(store.grants(scope, kind, id, access.ownedBy(scope), legacy, limit + 1, offset), limit, offset);
-        return new PermissionPage(page.items(), page.nextOffset(), Permission.decode(delegable(scope, access)));
+        int allowed = delegable(scope, access);
+        if (kind == Resource.documents) {
+            allowed = switch (item(scope,id).classification()) {
+                case RESTRICTED -> 0;
+                case CONFIDENTIAL -> allowed & 7;
+                default -> allowed;
+            };
+        }
+        return new PermissionPage(page.items(), page.nextOffset(), Permission.decode(allowed));
     }
 
     private int delegable(Scope scope, Access access) {
@@ -280,6 +307,11 @@ public class Documents {
                 || (rights & ~delegable(scope, access)) != 0)) throw new Rejected(HIDDEN);
         if (type != Subject.USER && rights > 7) throw new Rejected(INVALID);
         if ((rights & Permission.EDIT.bit) != 0 && (rights != 33 || kind != Resource.documents)) throw new Rejected(INVALID);
+        if (kind == Resource.documents && rights != 0) {
+            var tier = item(scope, id).classification();
+            if (tier == Classification.RESTRICTED || (tier == Classification.CONFIDENTIAL &&
+                    (!owner || type != Subject.USER || (rights & 24) != 0))) throw new Rejected(CONFLICT);
+        }
         store.setGrant(scope,kind,id,type,subject,rights,owner);
         String target = kind == Resource.documents ? "DOCUMENT" : "FOLDER";
         event(scope,target + (rights == 0 ? "_GRANT_REVOKED" : "_GRANT_SET"),id);

@@ -1,5 +1,31 @@
 # Progress log
 
+## Sprint 5 · Governance, search and security · 19 December 2026
+
+Implemented V7, owner-managed classifications and tags, indexed search over the existing visibility model, an organization OWNER audit dashboard and bounded JSON export. Added correlated session, identity, denial and governance events, scan controls, transfer and refresh limits, API headers, and runtime package fixes. Updated [architecture](architecture.md), [database](database.md#v7-governance), [API](api-contracts.md#sprint-5-governance-and-audit), [threat model](threat-model.md), [security assessment and manual VAPT plan](security-assessment.md) and [workspace walkthrough](frontend.md#sprint-5-walkthrough).
+
+### Startup and verification
+
+Follow [Start on Windows](frontend.md#start-on-windows) with the private environment file. Back up the database and private objects together before upgrading. Stop older backends and confirm pg_trgm is available. Scanning is optional and disabled by default. See [private scanner setup](storage.md#optional-clamav-scanning). All tests below used synthetic data. The disposable Compose project and its three test volumes were removed after verification. No migration or deployment was run against the normal user stack.
+
+The isolated Compose project was `folio-s5` with PostgreSQL 25432, Redis 26379, Mailpit SMTP 21025, Mailpit web 28025, backend 18084, web 15173 and MinIO 29000 on loopback. Test credentials were supplied at runtime. In particular the browser backend used Mailpit and its public origin was `http://127.0.0.1:15173`. The host JVM used the isolated database URL, Redis, SMTP and temporary local directory. The S3 run used a private test bucket, path-style local endpoint, disposable MinIO credentials and Redis database 1.
+
+| Command or check | Result |
+| --- | --- |
+| `docker compose -p folio-s5 up -d --wait` and isolated backend verification | PostgreSQL, Redis and Mailpit. Clean Flyway V1–V7 succeeded with seven recorded migrations. |
+| `& .\backend\src\test\verify-governance-upgrade.ps1 -Project folio-s5` | Rollback-only populated V5 → V6 → V7 check passed. Retained READ, EDIT and revoked rights, INTERNAL defaults, empty tags and append-only UPDATE and DELETE triggers. Corrected SQL dollar quoting in an intermediate test harness. |
+| From backend, `.\mvnw.cmd -B -ntp -Pintegration verify` | JDK 26 targeting Java 21. 31 integration tests passed (15 documents, 11 identity, 5 organizations). Four unit tests passed, one symlink check skipped on Windows. Both local filesystem tests passed separately with JUnit Platform in Java 21 Linux using read-only class mounts and no network. |
+| `docker compose -p folio-s5 -f compose.yaml -f compose.minio.yaml up -d --wait --build minio` then from backend `.\mvnw.cmd -B -ntp -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` | All 15 document and authorization tests passed against MinIO on the final code. |
+| `docker compose -p folio-s5 -f compose.yaml -f compose.backend.yaml up -d --build backend` | Java 21 container started and the CSRF bootstrap responded. |
+| `npm.cmd --prefix frontend run build` | TypeScript and Vite passed. Nonblocking module directive warnings. No separate lint script. |
+| `npm.cmd --prefix frontend test` using DMS_TEST_WEB_PORT=15173, DMS_TEST_MAILBOX=http://127.0.0.1:28025 and DMS_DEV_API_TARGET=http://127.0.0.1:18084 | Dedicated final Chromium run passed all 5 workflows in 57.4 seconds. Coverage includes saved classification and tags, advanced filtering, mobile audit details and a JSON download. |
+| `npm.cmd --prefix frontend audit --audit-level=moderate`, `docker scout cves local://folio-s5-backend:latest` and `--only-fixed` | No npm findings. Seven updated Ubuntu packages. Final scan of 373 packages reported 0 critical, 0 high, 26 medium and 3 low. No additional fixes listed. |
+| Working-tree text checks, Markdown targets and `git -c core.safecrlf=false diff --check` | Common credential patterns produced no matches. Local links and diff checks passed. |
+
+Compose configuration validation passed with `docker compose -p folio-s5 -f compose.yaml -f compose.backend.yaml config --quiet`. A local curl check against /api/v1/organizations returned 401 for an unauthenticated GET and an unrelated-origin preflight. The preflight had no Access-Control-Allow-Origin. GET included correlation, referrer, permissions, CSP, cache, MIME and frame headers.
+
+An early Playwright selector timed out on Classification. Using the combobox's accessible name fixed it. Another run overlapped MinIO tests on shared dependencies and saw three session or email timeouts. The precise cause was not established. Run these suites sequentially. Local ClamAV protocol simulation and scanner test doubles verify publication behavior only. External SMTP, AWS, live ClamAV, enterprise load, recovery and independent penetration testing remain unverified.
+
 ## Sprint 4.5 · Frontend product experience · 19 December 2026
 
 The old explorer kept creation forms and every row action visible, used the same layout for every item, and had no persistent workspace navigation. The redesign uses a shared workspace shell, responsive sidebar, account menu, scoped search, accessible native dialogs, metadata and history panels, keyboard menus, light and dark palettes, loading placeholders and action feedback. Organization management, invitation flows, direct grants, credential screens and account email forms use the same controls. Lucide supplies consistent icons and Inter is bundled locally. React, TypeScript, Vite, existing authentication endpoints, permissions, provider handling and download authorization remain in place.

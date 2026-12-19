@@ -6,6 +6,7 @@ import { currentSession, currentUser, login, logout, register, RequestError } fr
 import type { User } from './auth-api';
 import { OrganizationForm, OrganizationHome, OrganizationDashboard } from './organizations';
 import { EmailAction } from './email-action';
+import { AuditDashboard } from './governance';
 import { DocumentExplorer } from './documents';
 import '@fontsource-variable/inter/index.css';
 import { Shell, AuthFrame, preference } from './workspace';
@@ -57,6 +58,7 @@ function App() {
     <Route path="/organizations/new" element={auth.kind === 'active' ? <OrganizationForm key="new" mode="new" /> : <Navigate to="/login" replace />} />
     <Route path="/organizations/join" element={auth.kind === 'active' ? <OrganizationForm key="join" mode="join" /> : <Navigate to="/login" replace />} />
     <Route path="/organizations/:org" element={auth.kind === 'active' ? <OrganizationDashboard /> : <Navigate to="/login" replace />} />
+    <Route path="/organizations/:org/audit" element={auth.kind === 'active' ? <AuditDashboard/> : <Navigate to="/login" replace />} />
     <Route path="/organizations/:org/files" element={auth.kind === 'active' ? <DocumentExplorer /> : <Navigate to="/login" replace />} />
     <Route path="*" element={<Navigate to={auth.kind === 'active' ? '/dashboard' : '/login'} replace />} />
   </Routes>;

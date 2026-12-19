@@ -4,6 +4,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import com.dms.document.application.DocumentModels.Classification;
+import com.dms.document.application.DocumentModels.Filters;
+import jakarta.validation.constraints.Pattern;
 import com.dms.document.application.DocumentModels.Resource;
 import com.dms.document.application.DocumentModels.Subject;
 import jakarta.validation.constraints.NotNull;
@@ -107,11 +110,11 @@ class DocumentController {
     @GetMapping("/documents")
     Page<Item> list(@PathVariable UUID org, @AuthenticationPrincipal ActiveSession session,
                     @RequestParam(required = false) UUID folder, @RequestParam(defaultValue = "") @Size(max = 200) String q,
-                    @RequestParam(defaultValue = "NAME") Sort sort,
+                    @Valid @ModelAttribute Filters filters, @RequestParam(defaultValue = "NAME") Sort sort,
                     @RequestParam(defaultValue = "false") boolean shared,
                     @RequestParam(defaultValue = "25") @Min(1) @Max(100) int limit,
                     @RequestParam(defaultValue = "0") @Min(0) @Max(1_000_000) int offset) {
-        return documents.list(scope(org, session), folder, q, sort, shared, limit, offset);
+        return documents.list(scope(org, session), folder, q, filters, sort, shared, limit, offset);
     }
 
     @PostMapping(path = "/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -123,6 +126,15 @@ class DocumentController {
         } catch (IOException ex) {
             throw new StorageService.Unavailable(ex);
         }
+    }
+
+    record Governance(@NotNull Classification classification,
+                      @NotNull @Size(max=12) List<@NotNull @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9 _-]{0,31}") String> tags) { }
+
+    @PutMapping("/documents/{id}/governance")
+    Item govern(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session,
+                @Valid @RequestBody Governance body) {
+        return documents.govern(scope(org, session), id, body.classification(), body.tags());
     }
 
     @GetMapping("/documents/{id}")

@@ -12,6 +12,8 @@ Use a single origin for the React app and API. Spring Security validates CSRF on
 
 Login and registration use independent atomic Redis counters with a fixed window per network peer. Defaults allow 10 attempts per minute per operation. A limited request receives `429` with `Retry-After`. When Redis is unavailable, these operations fail closed. Forwarded IP headers are ignored in the default configuration. Behind an ingress, the basic limiter shares the proxy's quota unless a trusted proxy configuration supplies the verified client address.
 
+Refresh has a separate 180-request peer limit. Transfers share account budgets across tenants, with 60 uploads (including versions) and 120 downloads per window. They use the same configurable `DMS_AUTH_RATE_WINDOW` (default one minute). Set independent ingress byte and request limits. Cross-origin access is disabled by default. API responses set Referrer-Policy to no-referrer and disable camera, microphone and geolocation through Permissions-Policy. Configure browser headers separately on the SPA origin.
+
 ### Concurrent refresh and logout
 
 Both operations serialize on the PostgreSQL session row. For two requests using the same valid token, one rotation commits and the second detects its consumed hash, revokes the session, and returns `401`. The winning request can have returned `200` by then. Its replacement refresh token and access JWT fail on subsequent requests. A different session remains valid. A failed or lost refresh response can require signing in again. The browser coalesces refreshes within a tab and uses the Web Locks API to serialize cookie operations across tabs where supported. [RFC 9700 refresh token rotation](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14.2)
@@ -73,7 +75,7 @@ Start from denial. A valid, enabled account with an active membership in the URL
 | Storage escape or credential leakage | Use generated immutable storage keys, private buckets or directories outside the web root, role-scoped credentials, verified TLS, and encryption at rest for production data and backups. Reject path traversal and prevent symlink traversal in the local adapter. Keep object URLs and keys out of client responses. |
 | Cached bytes or bypass after permission changes | Stream bytes through the authenticated API and return `Cache-Control: private, no-store`. Keep download and upload endpoints outside CDN or service worker caches. Clients receive no presigned bearer URLs. |
 | Session theft, CSRF, or injection | Use the browser controls above, parameterized SQL, structured logging with sanitized fields, and React text escaping. Deliver files as attachments with sanitized filenames and no MIME sniffing. |
-| Availability loss or dependency outage | Bound upload, download, scan, and session work. If session state, authorization state, or required audit recording is unavailable, deny sensitive operations with a generic service failure. A rate-limit backend outage fails closed for protected upload and download. Scanner outages keep bytes quarantined and trigger bounded retries. |
+| Availability loss or dependency outage | Bound upload, download, scan, and session work. If session state, authorization state, or required audit recording is unavailable, deny sensitive operations with a generic service failure. A rate-limit backend outage fails closed for protected upload and download. Configured scanner outages reject the operation and discard staging. Clients can retry later. |
 
 Provider and framework references for the file boundary. [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html) · [Amazon S3 presigned URL behavior](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html)
 
@@ -81,7 +83,7 @@ Provider and framework references for the file boundary. [OWASP File Upload Chea
 
 Supply secrets through a secret manager, workload identity, or runtime secret mounts. Developer credentials are generated outside tracked files. Fail startup on missing required secrets or unsafe production configuration. Give migration, application, storage, and scanner identities only the access their tasks require. Keep private service endpoints and separate privileges across environments. Scan dependencies, repository history, and container images before release.
 
-Audit actor, organization, action, outcome, timestamp, and request correlation. Record uploads, scan outcomes, access changes, and archive changes atomically with their state changes. Commit a download-start event before sending protected bytes. Treat interrupted downloads as operational telemetry. Keep audit insert-only for the runtime role and restrict the audit feed to active members with a future audit permission. The feed shows minimized event details and omits stored object information and document IDs for callers without current permission to view the document. Filter by organization before paging. Keep credentials, session IDs, raw document content, filenames, and untrusted free text out of security events and routine logs. Restrict access to denial telemetry and record known IDs only where authorized for that telemetry.
+A server-generated UUID correlates HTTP responses and events. Never log secrets, credentials, client paths, query strings, raw bodies, original filenames or scanner replies. Use the [assessment](security-assessment.md) for audit controls, operator obligations and remaining risks.
 
 ## Further release verification cases
 
@@ -89,3 +91,24 @@ Audit actor, organization, action, outcome, timestamp, and request correlation. 
 - Compare unknown and forbidden target responses. Verify that list, search, versions, audit projections, and downloads disclose only the fields and rows their policy permits.
 - Exercise revoked grants, direct document and version requests with mismatched organization or parent IDs, and revocation between upload start and commit. Verify authorization again when an idempotent request is replayed.
 - Simulate unsafe files, storage write failures, scanner outages, duplicate worker claims, partial promotion, and failure to write a required audit event. Verify that no unchecked bytes are exposed.
+
+## Document classification
+
+The document owner alone can change classification or tags in either direction. An organization role or grant, including MANAGE_PERMISSIONS, cannot do so. Every level requires a valid session, active organization membership, available document and ordinary ACL visibility. The current policy applies to the full version history.
+
+| Level | Permitted sharing |
+| --- | --- |
+| INTERNAL | Default for new and existing documents. Existing explicit and inherited ACL rules apply. |
+| PUBLIC | A label approving ordinary sharing within Folio. No automatic access, anonymous route, internet publication or public object URLs. |
+| CONFIDENTIAL | Only at the owner's root. Owner-issued direct USER grants may carry data rights (READ, WRITE, DELETE or the compatible READ + EDIT). No delegation, group grants, SHARE or MANAGE_PERMISSIONS. |
+| RESTRICTED | Only at the owner's root. Only the document owner has access. |
+
+Move to root first. That move ends inheritance and leaves direct grants in place until the owner changes classification. The server rejects nested placement at the two higher levels. Within the organization write lock the classification operation revokes whole incompatible grants before changing the level. For example, a mixed READ + SHARE grant is removed in full. A downgrade never reinstates access. Revocation covers subsequent requests and transfer rechecks. Previously delivered copies remain beyond server control.
+
+## Audit access
+
+Active organization OWNER is the only audit role. The application checks this explicitly and the SQL query repeats it. A resource event must match current access from `resource_access` for the same tenant, resource kind and ID. This removes even the event itself for hidden, archived and deleted items. It also means newly authorized viewers may see earlier activity on those resources. Authentication, cross-tenant denials and unauthenticated attempts stay outside tenant dashboards. There is no cross-tenant audit HTTP API.
+
+Successful session, organization, document, permission and classification changes and authorized download starts require their audit writes. Failed API requests are recorded separately after the response, with fixed categories, no supplied target ID and a tenant only for a verified active member. Denial logging failures report the correlation UUID only. Exports repeat all checks and append AUDIT_EXPORTED. Download authorization and export events establish that access was authorized. They cannot establish complete transfer.
+
+The runtime has no audit edit or delete API. A database trigger rejects update, delete and truncate. Privileged operators can still alter triggers, forge records or replace a database, and a compromised writer can append false events. Protect exports, monitor storage growth and arrange independently retained and verified copies for regulated use.

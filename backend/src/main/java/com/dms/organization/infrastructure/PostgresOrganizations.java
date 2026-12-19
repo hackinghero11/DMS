@@ -264,9 +264,10 @@ class PostgresOrganizations implements OrganizationStore {
     @Override
     public void event(UUID org, UUID actor, String action, UUID subject) {
         jdbc.sql("""
-                INSERT INTO dms.organization_events (id, organization_id, actor_id, action, subject_id)
-                VALUES (:id, :org, :actor, :action, :subject)
+                INSERT INTO dms.organization_events (id, organization_id, actor_id, action, subject_id, request_id)
+                VALUES (:id, :org, :actor, :action, :subject, :request)
                 """).param("id", UUID.randomUUID()).param("org", org).param("actor", actor)
-                .param("action", action).param("subject", subject).update();
+                .param("action", action).param("subject", subject)
+                .param("request", com.dms.audit.application.Correlation.id()).update();
     }
 }

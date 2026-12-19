@@ -42,9 +42,11 @@ class PostgresAuthStore implements AuthStore {
     @Override
     public void insertSession(UUID id, UUID userId, Instant now, Instant expiresAt) {
         jdbc.sql("""
-                INSERT INTO dms.auth_sessions (id, user_id, created_at, expires_at)
-                VALUES (:id, :userId, :createdAt, :expiresAt)
-                """)
+                WITH opened AS (INSERT INTO dms.auth_sessions (id, user_id, created_at, expires_at)
+                VALUES (:id, :userId, :createdAt, :expiresAt) RETURNING user_id)
+                INSERT INTO dms.organization_events(id,actor_id,action,request_id)
+                SELECT gen_random_uuid(),user_id,'LOGIN',:request FROM opened
+                """).param("request", com.dms.audit.application.Correlation.id())
                 .param("id", id).param("userId", userId).param("createdAt", timestamp(now))
                 .param("expiresAt", timestamp(expiresAt)).update();
     }
@@ -77,8 +79,13 @@ class PostgresAuthStore implements AuthStore {
     @Override
     public void consumeToken(byte[] hash, Instant now) {
         int updated = jdbc.sql("""
-                UPDATE dms.refresh_tokens SET consumed_at = :now WHERE token_hash = :hash AND consumed_at IS NULL
-                """).param("hash", hash).param("now", timestamp(now)).update();
+                WITH rotated AS (UPDATE dms.refresh_tokens SET consumed_at = :now
+                    WHERE token_hash = :hash AND consumed_at IS NULL RETURNING session_id)
+                INSERT INTO dms.organization_events(id,actor_id,action,request_id)
+                SELECT gen_random_uuid(),s.user_id,'REFRESH',:request
+                FROM rotated r JOIN dms.auth_sessions s ON s.id=r.session_id
+                """).param("request", com.dms.audit.application.Correlation.id())
+                .param("hash", hash).param("now", timestamp(now)).update();
         Assert.state(updated == 1, "Refresh token was not consumed");
     }
 
@@ -91,9 +98,11 @@ class PostgresAuthStore implements AuthStore {
     @Override
     public void revokeSession(UUID sessionId, Instant now, RevokeReason reason) {
         jdbc.sql("""
-                UPDATE dms.auth_sessions SET revoked_at = :now, revoke_reason = :reason
-                WHERE id = :sessionId AND revoked_at IS NULL
-                """)
+                WITH closed AS (UPDATE dms.auth_sessions SET revoked_at = :now, revoke_reason = :reason
+                WHERE id = :sessionId AND revoked_at IS NULL RETURNING user_id,revoke_reason)
+                INSERT INTO dms.organization_events(id,actor_id,action,request_id)
+                SELECT gen_random_uuid(),user_id,'SESSION_REVOKED_' || revoke_reason,:request FROM closed
+                """).param("request", com.dms.audit.application.Correlation.id())
                 .param("sessionId", sessionId).param("now", timestamp(now)).param("reason", reason.name()).update();
     }
 

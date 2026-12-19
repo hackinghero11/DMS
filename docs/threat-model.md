@@ -1,4 +1,4 @@
-# Sprint 4 threat model and security review
+# Folio threat model and security review
 
 Reviewed the HTTP adapters, application transactions, authorization queries, V5 upgrade, storage paths and React explorer. This is a source review with automated integration checks. The security boundary is a trusted application and private data plane. Members, directory administrators, URL parameters and browsers may be hostile. The protected assets include file existence, ancestor names and identifiers, membership-specific search and paging outputs, historical bytes and the power to delegate.
 
@@ -29,4 +29,19 @@ Cases run through authenticated HTTP in `DocumentFlowIT`. Directory and session 
 - A duplicate-name error could disclose hidden siblings. A collaborator needs a visible parent to rename a folder. Creating nested folders could probe the 32-level bound, so only the tree owner can create subfolders. Shared WRITE still permits file uploads.
 - Combining rights blindly for delegation could convert temporary group authority into a lasting personal grant. The delegation check uses a second mask containing only the direct owner-issued grant. Revocation and membership removal close dependent grants.
 - A user able to manage group membership could enroll themselves. The service rejects that operation. Administrators still control other identities and invitations. Colluding or compromised directory managers remain a risk for group grants.
-- A correct permission check alone cannot recall in-flight bytes. Rechecks bound the authorization window. See [remaining risks](limitations.md). No audit browsing or exceptional administrative access was introduced.
+- A correct permission check alone cannot recall in-flight bytes. Rechecks bound the authorization window. See [remaining risks](limitations.md). Sprint 5 adds scoped audit browsing. Exceptional administrative content access remains unavailable.
+
+## Sprint 5 threat model
+
+Browser requests cross a same-origin ingress into Spring Security. Application services rely on PostgreSQL for user identity, membership, ACLs and event persistence, Redis for counters and private providers for file bytes. With scanning enabled, an additional operator-controlled service receives complete files. Trust the database operator, application host, storage credentials and scanner only within these boundaries.
+
+| Boundary and threat | Preventive control | Remaining exposure |
+| --- | --- | --- |
+| Authentication and recovery. A stolen cookie, replay or forged browser request starts a session | Short access lifetime, active-session lookup, strict host cookies, CSRF checks, serialized one-time rotation, password-reset revocation, generic login errors and peer limits | XSS in the app origin can act as the user. No MFA. Shared ingress addresses can exhaust the peer quota. |
+| Authorization. A collaborator relabels a file, delegates excessive privileges or moves it under a shared folder | Owner-only governance, live ACL checks on writes, serialized grant revocation, high-level root constraint, direct-grant trigger | Owners can deliberately downgrade. Existing copies and activity during a permitted access window remain exposed. |
+| Tenant isolation and discovery. A member of two tenants probes hidden names or infers IDs from search, counts or audits | Active tenant membership, organization-qualified joins, parameter binding and current visibility before lookahead. Generic hidden-resource responses. No search suggestions | Availability and latency can vary by workload. Search terms can appear in external ingress logs unless redacted. |
+| File handling. A misleading type, malicious version or slow sender exhausts resources or publishes unsafe content | Body limits, filename and signature checks, account counters, private staging, optional bounded clean verdict and reauthorization before publication | Header validation alone cannot establish content safety. Definition freshness, scan limits, ingress quotas and temporary space remain operational controls. |
+| Storage. Local path substitution, exposed buckets or scanner interception disclose private bytes | Generated keys, symlink checks, private mounts, private S3 adapter, authenticated application downloads and repeated access checks | Privileged host changes, bad bucket policies and network exposure of unencrypted clamd can bypass application controls. |
+| Audit. An administrator probes a private event, edits history or exports unrelated records | Explicit owner check and scoped SQL for every export page, fixed action vocabulary, no guessed target IDs, append-only trigger, no write endpoint | Privileged tampering, export redistribution, denial-event floods and logging gaps during database outage require independent monitoring and retention. |
+
+Use the [security assessment and manual cases](security-assessment.md) for verification scope and deployment decisions.

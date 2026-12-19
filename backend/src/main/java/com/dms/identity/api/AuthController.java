@@ -37,11 +37,14 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/auth")
 class AuthController {
     private final Accounts accounts;
+    private final com.dms.identity.application.RateLimiter limiter;
     private final Sessions sessions;
     private final AuthCookies cookies;
     private final JwtAccessTokens accessTokens;
 
-    AuthController(Accounts accounts, Sessions sessions, AuthCookies cookies, JwtAccessTokens accessTokens) {
+    AuthController(Accounts accounts, Sessions sessions, AuthCookies cookies, JwtAccessTokens accessTokens,
+                   com.dms.identity.application.RateLimiter limiter) {
+        this.limiter = limiter;
         this.accounts = accounts;
         this.sessions = sessions;
         this.cookies = cookies;
@@ -69,6 +72,7 @@ class AuthController {
     @PostMapping("/refresh")
     @Parameter(name = "X-CSRF-TOKEN", in = ParameterIn.HEADER, required = true)
     ResponseEntity<AccessResponse> refresh(HttpServletRequest request, HttpServletResponse response) {
+        limiter.checkRefresh(request.getRemoteAddr());
         var result = sessions.refresh(cookies.refreshValue(request));
         if (result.isEmpty()) {
             response.addHeader(HttpHeaders.SET_COOKIE, expiredCookie());

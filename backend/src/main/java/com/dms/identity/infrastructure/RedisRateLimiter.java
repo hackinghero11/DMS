@@ -42,6 +42,16 @@ class RedisRateLimiter implements RateLimiter {
         check(confirmation ? "mail-confirm" : "mail-request",peer,settings.registrationLimit());
     }
 
+    @Override
+    public void checkTransfer(java.util.UUID user, boolean upload) {
+        check(upload ? "upload" : "download", user.toString(), upload ? 60 : 120);
+    }
+
+    @Override
+    public void checkRefresh(String peer) {
+        check("refresh", peer, 180);
+    }
+
     private void check(String operation, String address, int limit) {
         String key = "dms:auth:" + operation + ":" + address;
         Long retryMillis = redis.execute(INCREMENT, List.of(key), Long.toString(settings.rateWindow().toMillis()),

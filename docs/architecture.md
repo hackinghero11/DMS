@@ -2,7 +2,7 @@
 
 ## Runtime and trust boundaries
 
-The modular monolith runs on Java 21 and Spring Boot. A same-origin React TypeScript application consumes its versioned API. PostgreSQL owns identity, hierarchy, document metadata, and cleanup state. Redis enforces short-window authentication rate limits. Docker Compose supports PostgreSQL, Redis, a backend with a named filesystem volume, and a development MinIO endpoint.
+The modular monolith runs on Java 21 and Spring Boot. A same-origin React TypeScript application consumes its versioned API. PostgreSQL owns identity, hierarchy, document metadata, and cleanup state. Redis enforces authentication and per-account file transfer limits. Docker Compose supports PostgreSQL, Redis, a backend with a named filesystem volume, and a development MinIO endpoint.
 
 ```mermaid
 flowchart LR
@@ -11,6 +11,8 @@ flowchart LR
     App -->|Identity, metadata and cleanup state| DB[(PostgreSQL)]
     App -->|Verification and recovery messages| Mail[SMTP relay or local Mailpit]
     App -->|Rate limits| Redis[(Redis)]
+    App -->|Staged bytes when configured| Scanner[Private ClamAV]
+    App -->|Audit and scoped search| DB
     App -->|Files with provider LOCAL| Local[(Private mounted filesystem)]
     App -->|Files with provider S3| Cloud[(Private S3-compatible bucket)]
 ```
@@ -19,9 +21,9 @@ flowchart LR
 | --- | --- |
 | Identity | Owns email/password accounts, session creation and revocation, token issuance and validation, and the active authenticated principal. Implemented in Sprint 1. |
 | Organizations | Owns organizations and the identity hierarchy. Supplies scoped role and active membership checks. Implemented in Sprint 2. |
-| Documents | Owns folders, file metadata, grant-scoped catalog queries, immutable versions, sharing, downloads and archival. |
+| Documents | Owns folders, file metadata, classification, tags, grant-scoped catalog queries, immutable versions, sharing, downloads and archival. |
 | Storage | A common streaming interface routes each object's operations to the provider recorded in PostgreSQL. |
-| Audit | Organization and file mutations record durable events. Future read APIs expose authorized organization-scoped audit queries. |
+| Audit | Identity, organization and document transactions append correlated events. The audit module records failed requests and projects current, authorized events for owner queries and bounded JSON exports. |
 
 ## MVP authorization path
 
@@ -57,7 +59,7 @@ The only saved preferences are theme, sidebar state and file layout. Access cred
 
 ## Document lifecycle
 
-1. Check active organization membership and folder write access. Stage a bounded upload on disk, validate the name and file type, and compute SHA-256. Reserve a row with the default provider and generated object key, then stream the staged bytes to that private provider.
+1. Check active organization membership and folder write access. Stage a bounded upload on disk, validate the name and file type, and compute SHA-256. If configured, stream those quarantined bytes to a trusted private clamd and require a clean verdict. Reserve a row with the default provider and generated object key, then stream the staged bytes to that private provider.
 2. Recheck membership and the folder before publishing the row as `AVAILABLE`. Version one references this payload. Additional versions recheck document edit access before publication. Listings, search, metadata and downloads resolve the current actor through the scoped SQL functions. Download through the application with attachment headers and recheck scoped authorization every MiB.
 3. Archive by committing an immediately hidden `ARCHIVED` row and its event. All published versions retain their bytes. The same worker cleans expired reservations and partial or abandoned writes using the recorded provider and key.
 
