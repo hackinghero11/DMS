@@ -3,7 +3,8 @@ import { verifyRegistration } from './mailbox';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
-test('explores folders, uploads, moves, downloads, and archives versioned files', async ({ page }) => {
+test('explores folders, uploads, moves, downloads, and archives versioned files', async ({ page, browser }) => {
+  test.setTimeout(90000);
   await page.addInitScript(() => {
     Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined });
   });
@@ -22,6 +23,10 @@ test('explores folders, uploads, moves, downloads, and archives versioned files'
   await page.getByRole('link', { name: 'Create organization' }).click();
   await page.getByLabel('Organization name').fill('Browser documents');
   await page.getByRole('button', { name: 'Create organization' }).click();
+  await page.getByText('External sharing policy',{exact:true}).click();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Enable external links'}).click();
+  await expect(page.getByRole('button',{name:'Disable external links'})).toBeVisible();
   await page.getByRole('link', { name: 'My files' }).click();
 
   await page.getByRole('button',{ name:'New folder' }).click();
@@ -68,10 +73,48 @@ test('explores folders, uploads, moves, downloads, and archives versioned files'
   await page.getByLabel('New version file').setInputFiles({ name:'revision.txt',mimeType:'text/plain',buffer:Buffer.from('Second edition') });
   await page.getByRole('button',{ name:'Upload version' }).click();
   await expect(page.getByRole('button',{name:'Download version 2'})).toBeVisible();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Restore version 1'}).click();
+  await expect(page.getByRole('button',{name:'Download version 3'})).toBeVisible();
   await page.getByRole('button',{name:'Close action'}).click();
   await documents.getByRole('button',{name:/Actions for/}).click();
   await page.getByRole('button', { name: 'Archive' }).click();
   await page.getByRole('button',{ name:'Confirm removal' }).click();
   await expect(page.getByText('No matching files')).toBeVisible();
   await expect(documents.getByText('final.txt', { exact: true })).toHaveCount(0);
+  await page.getByRole('link',{name:'Recycle bin'}).click();
+  await page.getByRole('button',{name:'Restore file'}).click();
+  await expect(page.getByText('Restored privately to My files.')).toBeVisible();
+  await page.getByRole('link',{name:'Activity',exact:true}).click();
+  await expect(page.getByText(/Version restored ·/)).toBeVisible();
+  await page.getByRole('link',{name:'My files'}).click();
+  await page.getByRole('button',{name:'Details for final.txt'}).click();
+  await page.getByRole('combobox',{name:'Classification',exact:true}).selectOption('PUBLIC');
+  await page.getByRole('button',{name:'Save classification and tags'}).click();
+  await expect(page.getByText('Classification and tags saved.')).toBeVisible();
+  await documents.getByRole('button',{name:/Actions for/}).click();
+  await page.getByRole('button',{name:'Share',exact:true}).click();
+  await page.getByText('Sharing links',{exact:true}).click();
+  await page.getByLabel('Allow anyone with this link',{exact:false}).check();
+  await page.getByLabel('Allow file download').check();
+  const secret=randomUUID();
+  await page.getByLabel('Optional link password').fill(secret);
+  await page.getByRole('button',{name:'Create link'}).click();
+  const url=await page.getByLabel('Private sharing link',{exact:true}).inputValue();
+  const visitor=await browser.newPage();
+  try {
+    await visitor.goto(url);
+    await visitor.getByLabel('Link password, if required').fill(secret);
+    await visitor.getByRole('button',{name:'Open shared file'}).click();
+    const downloadButton=visitor.getByRole('button',{name:'Download shared file'});
+    await expect(downloadButton).toBeVisible();
+    expect(new URL(visitor.url()).hash).toBe('');
+    const shared=visitor.waitForEvent('download');
+    await downloadButton.click();
+    expect(await readFile((await (await shared).path())!, 'utf8')).toBe(bytes);
+    await page.getByRole('button',{name:'Revoke link'}).click();
+    await expect(page.getByRole('button',{name:'Revoke link'})).toHaveCount(0);
+    await downloadButton.click();
+    await expect(visitor.getByRole('alert')).toContainText('Link unavailable');
+  } finally {await visitor.close();}
 });

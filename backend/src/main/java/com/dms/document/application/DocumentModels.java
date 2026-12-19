@@ -70,14 +70,17 @@ public final class DocumentModels {
                        String contentType, long sizeBytes, String sha256, OffsetDateTime createdAt,
                        OffsetDateTime modifiedAt, String status, boolean owned, @JsonIgnore int rights,
                        Classification classification, @JsonIgnore String tagText) implements Visible {
+        @JsonProperty public boolean allowDownload() { return (rights & 64) == 0; }
         @JsonProperty public List<String> tags() {
             return tagText.isEmpty() ? List.of() : List.of(tagText.split(","));
         }
     }
+    public record Trash(UUID id, String filename, OffsetDateTime archivedAt, OffsetDateTime purgeAt) { }
+    public record Activity(UUID id, UUID documentId, String filename, String action, OffsetDateTime occurredAt) { }
     public record Version(UUID id, int versionNumber, String filename, String contentType, long sizeBytes,
                           String sha256, OffsetDateTime createdAt) { }
     public record Grant(Subject subjectType, UUID subjectId, String label, @JsonIgnore int rights,
-                        boolean editable, boolean delegated) {
+                        boolean editable, boolean delegated, OffsetDateTime expiresAt, boolean allowDownload) {
         @JsonProperty public List<Permission> permissions() { return Permission.decode(rights); }
         @JsonProperty public UUID userId() { return subjectType == Subject.USER ? subjectId : null; }
         @JsonProperty public String email() { return subjectType == Subject.USER ? label : null; }

@@ -45,6 +45,19 @@ class OrganizationController {
         return organizations.detail(org, session.account().id());
     }
 
+    record SharingPolicy(@NotNull Boolean externalSharing) { }
+
+    @GetMapping("/{org}/sharing-policy")
+    SharingPolicy policy(@AuthenticationPrincipal ActiveSession session, @PathVariable UUID org) {
+        return new SharingPolicy(organizations.externalSharing(org,session.account().id()));
+    }
+
+    @PutMapping("/{org}/sharing-policy")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void policy(@AuthenticationPrincipal ActiveSession session, @PathVariable UUID org, @Valid @RequestBody SharingPolicy body) {
+        organizations.externalSharing(org,session.account().id(),body.externalSharing());
+    }
+
     @PostMapping("/{org}/invitations")
     @ResponseStatus(HttpStatus.CREATED)
     Invitation invite(@AuthenticationPrincipal ActiveSession session, @PathVariable UUID org,

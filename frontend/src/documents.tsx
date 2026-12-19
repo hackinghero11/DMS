@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
+import { LinkManager } from './lifecycle';
 import { Advanced, Governance, type Classification, type FilterValues } from './governance';
 import { Modal, useWorkspace, preference, remember } from './workspace';
 import { Archive, ArrowDownAZ, ChevronRight, Download, Ellipsis, Files, FileText, FolderInput, FolderOpen,
@@ -8,7 +9,7 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { authorizedDownload, authorizedRequest, authorizedUpload, RequestError } from './auth-api';
 
 type Permission = 'READ' | 'WRITE' | 'DELETE' | 'SHARE' | 'MANAGE_PERMISSIONS' | 'EDIT';
-type Access = { owned: boolean; permissions: Permission[] };
+type Access = { allowDownload?:boolean; owned: boolean; permissions: Permission[] };
 type Folder = Access & { id: string; parentId: string | null; name: string };
 type FileItem = Access & { classification: Classification; tags:string[]; id: string; folderId: string | null; filename: string; originalFilename: string;
   contentType: string; sizeBytes: number; sha256: string; createdAt: string; modifiedAt: string; status: string };
@@ -197,7 +198,7 @@ function Explorer({ org, shared, filters, apply }: { org: string; shared: boolea
     const show = (action: Edit['action']) => { close(); setEdit({action,target}); };
     return <>
       {doc ? <>
-        <button onClick={() => void change(() => saveFile(path(target)+'/content',target.name),'Download requested.',false)}><Download/>Download</button>
+        {target.allowDownload!==false && <button onClick={() => void change(() => saveFile(path(target)+'/content',target.name),'Download requested.',false)}><Download/>Download</button>}
         <button onClick={() => show('metadata')}><Info/>Metadata</button>
         <button onClick={() => show('versions')}><HistoryIcon/>Version history</button>
       </> : <button onClick={() => navigate(target.id)}><FolderOpen/>Open</button>}
@@ -313,7 +314,7 @@ function Explorer({ org, shared, filters, apply }: { org: string; shared: boolea
     </Modal>}
     {!!confirm.length && <Modal title="Remove items?" close={close}>
       <p>{confirm.length===1 ? confirm[0].name : confirm.length+' selected items'}</p>
-      <p>Files will be archived with their history. Only empty folders can be deleted. Each change is applied separately.</p>
+      <p>Files move to the owner's recycle bin with all versions. Direct shares and links are revoked. Only empty folders can be deleted. Each change is applied separately.</p>
       {confirm.length > 1 && <ul className="review">{confirm.map(t => <li key={t.kind+t.id}>{t.name}</li>)}</ul>}
       <button className="destructive" onClick={() => void batch(confirm,t => authorizedRequest(path(t),'DELETE'),'Items removed.')}>Confirm removal</button>
     </Modal>}
@@ -341,14 +342,14 @@ function Explorer({ org, shared, filters, apply }: { org: string; shared: boolea
       {edit.action === 'move' && <Destination base={base} target={edit.target} pending={busy} onMove={destination =>
         void change(() => authorizedRequest(path(edit.target) + (edit.target.kind === 'folders' ? '/parent' : '/folder'),
           'PUT', { folderId: destination }), 'Moved.')} />}
-      {edit.action === 'versions' && <History path={path(edit.target)} editable={edit.target.permissions.some(p => p === 'WRITE' || p === 'EDIT')} revision={revision} refresh={() => {reload(); notify('Version uploaded.');}} />}
+      {edit.action === 'versions' && <History path={path(edit.target)} download={edit.target.allowDownload!==false} editable={edit.target.permissions.some(p => p === 'WRITE' || p === 'EDIT')} revision={revision} refresh={text => {reload(); notify(text);}} />}
       {edit.action === 'metadata' && <Metadata path={path(edit.target)} saved={() => {close();reload();notify('Classification and tags saved.');}} />}
     </Modal>}
   </main>;
 }
 
-type Version = { id: string; versionNumber: number; filename: string; sizeBytes: number; createdAt: string };
-function History({ path, editable, revision, refresh }: { path: string; editable: boolean; revision: number; refresh: () => void }) {
+type Version = { sha256:string; id: string; versionNumber: number; filename: string; sizeBytes: number; createdAt: string };
+function History({ path, editable, revision, refresh, download }: { path: string; editable: boolean; revision: number; refresh: (text:string) => void; download:boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [selection, setSelection] = useState<{file: File; key: string}>();
@@ -360,7 +361,7 @@ function History({ path, editable, revision, refresh }: { path: string; editable
     setBusy(true); setError(''); setProgress(0);
     try {
       await authorizedUpload(path + '/versions', selection.file, setProgress, selection.key);
-      form.reset(); setSelection(undefined); refresh();
+      form.reset(); setSelection(undefined); refresh('Version uploaded.');
     } catch (failure) { setError(message(failure)); } finally { setBusy(false); }
   }
   return <>{editable && <form onSubmit={submit} className="org-inline">
@@ -370,17 +371,27 @@ function History({ path, editable, revision, refresh }: { path: string; editable
     {busy && <progress aria-label="Version upload progress" max={100} value={progress} />}
   </form>}
     {error && <p role="alert">{error}</p>}
+    {!download && <p>Details only. Your grants do not include downloads.</p>}
     <Pager<Version> path={path+'/versions'} revision={revision}>{versions => <ol className="org-list">{versions.map(v =>
       <li key={v.id}><strong>Version {v.versionNumber}</strong> · {v.filename} · {new Date(v.createdAt).toLocaleString()}
-        <button onClick={() => void saveFile(path+'/versions/'+v.id+'/content',v.filename).catch(err => {
+        <small className="checksum">{bytes(v.sizeBytes)} · SHA-256 {v.sha256}</small>
+        {download && <button onClick={() => void saveFile(path+'/versions/'+v.id+'/content',v.filename).catch(err => {
           if (err?.name !== 'AbortError') setError(message(err));
-        })}>Download version {v.versionNumber}</button></li>)}</ol>}</Pager>
+        })}>Download version {v.versionNumber}</button>}
+        {editable && <button disabled={busy} onClick={async()=>{
+          if(!window.confirm('Make version '+v.versionNumber+' current as a new version? Sharing links will be revoked.')) return;
+          setBusy(true);setError('');
+          try {
+            await authorizedRequest(path+'/versions/'+v.id+'/restore','POST');
+            refresh('Restored as a new version.');
+          } catch(e){ setError(message(e)); } finally {setBusy(false);}
+        }}>Restore version {v.versionNumber}</button>}</li>)}</ol>}</Pager>
   </>;
 }
 
 type Audience = 'USER' | 'DEPARTMENT' | 'TEAM' | 'ORGANIZATION';
 type Recipient = { subjectType: Audience; subjectId: string; label: string };
-type Assignment = Recipient & { editable: boolean; delegated: boolean; permissions: Permission[] };
+type Assignment = Recipient & { expiresAt:string|null; allowDownload:boolean; editable: boolean; delegated: boolean; permissions: Permission[] };
 type DirectoryEntry = { id: string; name: string };
 
 function RecipientPicker({ base, org, owner, select }: {
@@ -418,7 +429,7 @@ function RecipientPicker({ base, org, owner, select }: {
 }
 
 const descriptions: Record<Permission, string> = {
-  READ: 'Read and download all versions',
+  READ: 'Read file details and version history',
   WRITE: 'Rename and add content',
   DELETE: 'Archive files and delete empty folders',
   SHARE: 'Share read access with individuals',
@@ -442,17 +453,22 @@ function Sharing({ base, org, path, target, close }: {
   const [error, setError] = useState('');
   const [recipient, setRecipient] = useState<Recipient>();
   const [rights, setRights] = useState<Permission[]>(['READ']);
+  const [expiry,setExpiry]=useState('');
+  const [download,setDownload]=useState(true);
   const endpoint = path + '/permissions';
   const { data, error: loadError } = useResource<Page<Assignment> & { delegable: Permission[] }>(
     endpoint + '?offset=' + offset + '&limit=' + size, revision);
   function pick(next?: Recipient, initial: Permission[] = ['READ']) {
+    const current=next as Assignment|undefined;
+    setExpiry(current?.expiresAt?new Date(current.expiresAt).toISOString().slice(0,19):'');
+    setDownload(current?.allowDownload??true);
     setRecipient(next); setRights(initial); setError('');
   }
   async function change(subject: Recipient, permissions?: Permission[]) {
     setBusy(true); setError('');
     try {
       await authorizedRequest(endpoint + '/' + subject.subjectType + '/' + subject.subjectId,
-        permissions ? 'PUT' : 'DELETE', permissions ? { permissions } : undefined);
+        permissions ? 'PUT' : 'DELETE', permissions ? { permissions, allowDownload:permissions.length>1 || download, expiresAt:expiry?expiry+'Z':null } : undefined);
       setOffset(0); setRevision(n => n + 1); pick();
       setNotice(permissions ? 'Permissions saved.' : 'Direct access revoked.');
     } catch (failure) {
@@ -466,7 +482,7 @@ function Sharing({ base, org, path, target, close }: {
     <div className="share-header"><h2 id="share-title">Share {target.name}</h2>
       <button disabled={busy} onClick={close}>Close</button></div>
     <p>{target.kind === 'folders' ? 'Read, write and delete apply to all current and future contents. Sharing authority stays here.'
-      : 'Recipients can read the entire version history.'} Removing a direct grant preserves access from other sources.</p>
+      : 'Direct access includes version history. Links cover the current revision only.'} Removing a direct grant preserves access from other sources.</p>
     {notice && !recipient && <p role="status">{notice}</p>}
     {(error || loadError) && <p role="alert">{error || loadError}</p>}
     {!data && !loadError && <p role="status">Loading permissions…</p>}
@@ -479,14 +495,19 @@ function Sharing({ base, org, path, target, close }: {
             {descriptions[p]}</label>)}
         {rights.includes('EDIT') && <label><input type="checkbox" checked onChange={() => setRights(['READ'])} />{descriptions.EDIT}</label>}
       </fieldset>
+      <label>Expires at (UTC, optional)<input type="datetime-local" step="1" value={expiry} onChange={e=>setExpiry(e.target.value)}/></label>
+      {rights.length===1 && <label><input type="checkbox" checked={download} onChange={e=>setDownload(e.target.checked)}/> Allow download</label>}
+      <p>READ alone can be details only. Other permissions include download. Other grants can still allow it.</p>
       <p>Saving replaces this recipient’s direct permissions.{recipient.subjectType === 'USER' && ' Changing a delegate’s permissions removes their delegated shares here.'}</p>
       <div className="actions"><button className="primary" disabled={busy} onClick={() => void change(recipient, rights)}>Save permissions</button>
         <button disabled={busy} onClick={() => pick()}>Cancel</button></div>
     </> : <>
+      {target.owned && target.kind==='documents' && target.classification!=='CONFIDENTIAL' &&
+        <LinkManager path={path} base={base} isPublic={target.classification==='PUBLIC'}/>}
       <h3>Direct access</h3>
       {!data.items.length && <p>No direct assignments on this page.</p>}
       <ul className="org-list">{data.items.map(g => <li key={g.subjectType + g.subjectId}>
-        <strong>{g.label} · {g.permissions.join(', ')}</strong> <small>{g.subjectType}{g.delegated && ' · Delegated'}</small>
+        <strong>{g.label} · {g.permissions.join(', ')}</strong> <small>{g.subjectType}{g.delegated && ' · Delegated'}{!g.allowDownload && ' · Details only'}{g.expiresAt && ' · Expires '+new Date(g.expiresAt).toLocaleString()}</small>
         {g.editable && <div className="actions">
           <button disabled={busy} onClick={() => pick(g, g.permissions)}>Edit permissions</button>
           <button disabled={busy} onClick={() => void change(g)}>Revoke access</button>
@@ -528,6 +549,7 @@ function Metadata({ path, saved }: { path: string; saved:()=>void }) {
   if (!data) return <p role="status">Loading metadata…</p>;
   return <><Governance file={data} path={path} saved={saved}/><dl>
     <dt>Access</dt><dd>{data.owned ? 'Owner' : data.permissions.join(' · ')}</dd>
+    <dt>Download</dt><dd>{data.allowDownload?'Allowed':'Details only'}</dd>
     <dt>Filename</dt><dd>{data.filename}</dd>
     <dt>Original filename</dt><dd>{data.originalFilename}</dd>
     <dt>Content type</dt><dd>{data.contentType}</dd>

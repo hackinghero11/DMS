@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, ShieldCheck, CheckCircle2, ChevronDown, ChevronsUpDown, Files, FolderOpen, KeyRound,
+import { Activity, Trash2, Building2, ShieldCheck, CheckCircle2, ChevronDown, ChevronsUpDown, Files, FolderOpen, KeyRound,
   LogOut, Menu, Moon, PanelLeft, RefreshCw, Search, Sun, UserRound, Users, X } from 'lucide-react';
 import { authorizedRequest, logout, type User } from './auth-api';
 
@@ -111,6 +111,8 @@ export function Shell({ user, signOut, children }: { user: User; signOut: () => 
       <small>Workspace</small>
       <Link title="My files" aria-label="My files" className={location.pathname === files && !shared ? 'active' : ''} to={files}><FolderOpen/><span>My files</span></Link>
       <Link title="Shared with me" aria-label="Shared with me" className={shared ? 'active' : ''} to={files + '?shared=true'}><Users/><span>Shared with me</span></Link>
+      <Link title="Activity" aria-label="Activity" className={location.pathname===root+'/activity'?'active':''} to={root+'/activity'}><Activity/><span>Activity</span></Link>
+      <Link title="Recycle bin" aria-label="Recycle bin" className={location.pathname===root+'/trash'?'active':''} to={root+'/trash'}><Trash2/><span>Recycle bin</span></Link>
       <small>Organization</small>
       <Link title="People & teams" aria-label="People & teams" className={location.pathname === root ? 'active' : ''} to={root}><Building2/><span>People & teams</span></Link>
       {canAudit && <Link title="Audit log" aria-label="Audit log" className={location.pathname === root+'/audit' ? 'active':''} to={root+'/audit'}><ShieldCheck/><span>Audit log</span></Link>}

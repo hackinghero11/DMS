@@ -218,7 +218,8 @@ class DocumentController {
     void assign(@PathVariable UUID org, @PathVariable Resource kind, @PathVariable UUID id,
                 @PathVariable Subject type, @PathVariable UUID subject, @AuthenticationPrincipal ActiveSession session,
                 @Valid @RequestBody Assignment body) {
-        documents.grant(scope(org, session), kind, id, type, subject, Permission.encode(body.permissions()), false);
+        documents.grant(scope(org, session), kind, id, type, subject, Permission.encode(body.permissions()), false,
+                body.expiresAt(), !Boolean.FALSE.equals(body.allowDownload()));
     }
 
     @DeleteMapping("/{kind:documents|folders}/{id}/permissions/{type}/{subject}")
@@ -228,19 +229,60 @@ class DocumentController {
         documents.grant(scope(org, session), kind, id, type, subject, 0, false);
     }
 
-    record Assignment(@NotNull @Size(min=1,max=5) Set<@NotNull Permission> permissions) { }
+    record Assignment(@NotNull @Size(min=1,max=5) Set<@NotNull Permission> permissions, java.time.OffsetDateTime expiresAt, Boolean allowDownload) { }
     record GrantBody(@jakarta.validation.constraints.NotNull Permission permission) { }
+
+    @PostMapping("/documents/{id}/versions/{version}/restore")
+    @ResponseStatus(HttpStatus.CREATED)
+    Version restore(@PathVariable UUID org, @PathVariable UUID id, @PathVariable UUID version,
+                    @AuthenticationPrincipal ActiveSession session) {
+        return documents.restoreVersion(scope(org,session),id,version);
+    }
+
+    @GetMapping("/trash")
+    Page<com.dms.document.application.DocumentModels.Trash> trash(@PathVariable UUID org,
+            @AuthenticationPrincipal ActiveSession session,
+            @RequestParam(defaultValue="25") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue="0") @Min(0) @Max(1000000) int offset) {
+        return documents.trash(scope(org,session),limit,offset);
+    }
+
+    @GetMapping("/activity")
+    Page<com.dms.document.application.DocumentModels.Activity> activity(@PathVariable UUID org,
+            @AuthenticationPrincipal ActiveSession session,
+            @RequestParam(defaultValue="25") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue="0") @Min(0) @Max(1000000) int offset) {
+        return documents.activity(scope(org,session),limit,offset);
+    }
+
+    @PostMapping("/trash/{id}/restore")
+    Item recover(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session) {
+        return documents.recover(scope(org,session),id);
+    }
+
+    @DeleteMapping("/trash/{id}")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    void purge(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session,
+               @RequestHeader("X-Confirm-Purge") UUID confirmation) {
+        if (!id.equals(confirmation)) throw new com.dms.document.application.DocumentModels.Rejected(
+                com.dms.document.application.DocumentModels.Failure.INVALID);
+        documents.purge(scope(org,session),id);
+    }
 
     @GetMapping({"/documents/{id}/content","/documents/{id}/versions/{version}/content"})
     void download(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session,
                   @PathVariable(required=false) UUID version, HttpServletResponse response) {
         Scope scope = scope(org, session);
         var download = documents.download(scope, id, version);
+        stream(download,response,()->checkTransfer(session,scope,id));
+    }
+
+    static void stream(Documents.Download download, HttpServletResponse response, Runnable recheck) {
         try (var object = download.content()) {
             var item = download;
             if (object.length() != item.sizeBytes()) throw new StorageService.Unavailable(null);
 
-            checkTransfer(session,scope,id);
+            recheck.run();
             response.setContentType(item.contentType());
             response.setContentLengthLong(item.sizeBytes());
             response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
@@ -251,7 +293,7 @@ class DocumentController {
             var output = response.getOutputStream();
             while (remaining > 0) {
                 if (remaining != item.sizeBytes() && (item.sizeBytes() - remaining) % AUTHORIZATION_WINDOW == 0) {
-                    checkTransfer(session,scope,id);
+                    recheck.run();
                 }
                 int count = object.stream().readNBytes(buffer, 0, (int) Math.min(remaining, buffer.length));
                 if (count == 0) throw new IOException("Stored object ended early");

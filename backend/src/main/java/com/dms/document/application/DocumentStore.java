@@ -30,7 +30,13 @@ public interface DocumentStore {
     boolean publish(Scope scope, UUID id, OffsetDateTime now);
     void updateDocument(Scope scope, UUID id, UUID folder, String name);
     void abandonUpload(Scope scope, UUID id, OffsetDateTime retryAt);
-    void archive(Scope scope, UUID id);
+    void archive(Scope scope, UUID id, int days);
+    List<DocumentModels.Trash> trash(Scope scope, int limit, int offset);
+    List<DocumentModels.Activity> activity(Scope scope, int limit, int offset);
+    boolean recover(Scope scope, UUID id);
+    boolean purge(Scope scope, UUID id, boolean expired);
+    boolean expireOne();
+    void restoreVersion(Scope scope, UUID document, UUID version, UUID newId);
     void addVersion(Scope scope, UUID document, UUID object, UUID requestKey);
     Optional<DocumentModels.Version> replay(Scope scope, UUID document, UUID key);
     List<DocumentModels.Version> history(Scope scope, UUID document, int limit, int offset);
@@ -38,7 +44,7 @@ public interface DocumentStore {
     Optional<FileLocation> versionFile(Scope scope, UUID document, UUID version);
     Optional<DocumentModels.Access> access(Scope scope, DocumentModels.Resource kind, UUID id);
     void setGrant(Scope scope, DocumentModels.Resource kind, UUID id, DocumentModels.Subject type,
-                  UUID subject, int rights, boolean owner);
+                  UUID subject, int rights, boolean owner, OffsetDateTime expiresAt, boolean download);
     List<DocumentModels.Grant> grants(Scope scope, DocumentModels.Resource kind, UUID id,
                                      boolean owner, boolean legacy, int limit, int offset);
     int govern(Scope scope, UUID id, DocumentModels.Classification classification, List<String> tags);

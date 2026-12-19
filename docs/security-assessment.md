@@ -1,5 +1,7 @@
 # Folio Sprint 5 security assessment
 
+This report covers the Sprint 5 baseline. The [Sprint 6 review](threat-model.md#sprint-6-lifecycle-and-link-review) and [current verification log](PROGRESS.md) cover lifecycle and external link changes.
+
 19 December 2026 · Development environment · Local filesystem and MinIO
 
 This review covers source and migrations, authenticated integration tests using synthetic data, browser workflows and package checks. It does not certify production security. No independent penetration test, live malware detection test, real AWS assessment or compliance attestation was performed. Use the [threat model](threat-model.md), [policy](security.md) and [verification log](PROGRESS.md) alongside this report.

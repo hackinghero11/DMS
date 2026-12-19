@@ -8,6 +8,8 @@ The modular monolith runs on Java 21 and Spring Boot. A same-origin React TypeSc
 flowchart LR
     Browser[Browser] -->|HTTPS| Edge[Same-origin ingress and React assets]
     Edge -->|API routes| App[Spring Boot modular monolith]
+    Edge -->|Share token in POST body| Capability[Link policy and validity checks]
+    Capability --> App
     App -->|Identity, metadata and cleanup state| DB[(PostgreSQL)]
     App -->|Verification and recovery messages| Mail[SMTP relay or local Mailpit]
     App -->|Rate limits| Redis[(Redis)]
@@ -61,7 +63,7 @@ The only saved preferences are theme, sidebar state and file layout. Access cred
 
 1. Check active organization membership and folder write access. Stage a bounded upload on disk, validate the name and file type, and compute SHA-256. If configured, stream those quarantined bytes to a trusted private clamd and require a clean verdict. Reserve a row with the default provider and generated object key, then stream the staged bytes to that private provider.
 2. Recheck membership and the folder before publishing the row as `AVAILABLE`. Version one references this payload. Additional versions recheck document edit access before publication. Listings, search, metadata and downloads resolve the current actor through the scoped SQL functions. Download through the application with attachment headers and recheck scoped authorization every MiB.
-3. Archive by committing an immediately hidden `ARCHIVED` row and its event. All published versions retain their bytes. The same worker cleans expired reservations and partial or abandoned writes using the recorded provider and key.
+3. Archive by committing an immediately hidden `ARCHIVED` row and its event. All published versions retain their bytes until manual purge or retention expiry. The same worker cleans expired reservations and partial or abandoned writes using the recorded provider and key.
 
 ```mermaid
 stateDiagram-v2
@@ -70,10 +72,15 @@ stateDiagram-v2
     UPLOADING --> DELETING: failed write or publication
     UPLOADING --> DELETED: expired reservation cleaned
     UPLOADING --> VERSION: additional version published
-    AVAILABLE --> ARCHIVED: owner archives
+    AVAILABLE --> ARCHIVED: DELETE authority
+    ARCHIVED --> AVAILABLE: owner recovers privately
+    ARCHIVED --> DELETING: confirmed purge or retention deadline
+    VERSION --> DELETING: associated document purged
     DELETING --> DELETING: retry provider failure
     DELETING --> DELETED: object removed
 ```
+
+Version restore appends an immutable version row referencing the selected payload with a fresh ID and number. Publication and restoration serialize with grants, status changes and directory writes on the organization row. The activity query joins current visibility before pagination. Trash has an independent owner-only projection. Purge atomically queues the root object and every distinct version payload for the existing retry worker. Only previously validated files are eligible for version restore.
 
 Folders belong to the same organization and owner as their contents. Organization locking serializes hierarchy changes. Moves reject cycles and nesting beyond 32 folders. Delete checks include active child folders and both available and uploading documents. See the [storage guide](storage.md) for deployments and limits.
 

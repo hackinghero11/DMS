@@ -7,6 +7,7 @@ Sprint 2 uses the existing authenticated account UUID as its actor. An account c
 | Action | OWNER | ADMIN | MEMBER |
 | --- | --- | --- | --- |
 | Read organization details, active member directory and active hierarchy | Yes | Yes | Yes |
+| Enable external sharing or disable it and revoke external links | Yes | No | No |
 | Read and export scoped audit pages | Yes, with current resource access | No | No |
 | Issue a MEMBER invitation | Yes | Yes | No |
 | Create, rename or deactivate departments and teams | Yes | Yes | No |

@@ -33,7 +33,9 @@ erDiagram
     USERS ||--o{ ACCOUNT_LINKS : receives
     USERS ||--o{ ORGANIZATION_MEMBERSHIPS : holds
     DOCUMENTS ||--|{ DOCUMENT_VERSIONS : contains
-    DOCUMENT_VERSIONS ||--|| DOCUMENTS : references_payload
+    DOCUMENTS ||--o{ DOCUMENT_VERSIONS : supplies_immutable_payload
+    DOCUMENTS ||--o{ SHARE_LINKS : controls
+    ORGANIZATION_MEMBERSHIPS ||--o{ SHARE_LINKS : issues
     ORGANIZATIONS ||--o{ RESOURCE_GRANTS : scopes
     FOLDERS o|--o{ RESOURCE_GRANTS : protects
     DOCUMENTS o|--o{ RESOURCE_GRANTS : protects
@@ -65,3 +67,11 @@ Back up the database and private objects together, stop old backend instances an
 - `documents.classification` has a four-value check and defaults to INTERNAL. `tags` is a bounded text array, initially empty. Both fields belong to the document across versions. A table check prevents nested high-classification documents. A grant trigger checks new positive rights against the locked document. The owner service handles revoking existing incompatible grants during classification.
 - Partial indexes on available documents cover tenant and classification, owner with creation date, modified date and type. GIN indexes cover lowercase filename trigrams and tag containment. The visibility function still controls result membership. Check plans with representative tenant volumes before relying on index usage.
 - `organization_events` retains the original UUID, action, subject and time. Tenant and actor may be absent for identity or unattributed events. New events have a server request UUID. Legacy rows retain null request IDs and default SUCCESS. Generated resource type distinguishes documents, folders, organization and global security events. Register new resource action categories in this mapping before adding writers. Tenant/action and tenant/actor timeline indexes support filters. Statement triggers reject mutation and truncation.
+
+## V8 lifecycle
+
+The V8 migration backfills `document_versions.version_id` from the original object UUID and preserves all historical IDs and storage paths. New uploads still have distinct objects. A restore allocates a new version ID and sequential number, keeping the selected immutable `object_id`. A same-organization, same-document composite foreign key binds `restored_from` to that exact payload. The existing primary key prevents duplicate version numbers. The organization write lock serializes number allocation. Publication still checks the upload idempotency key and current rights. Restore references previously published bytes without copying or rescanning them.
+
+`documents.archived_at` and `purge_at` support indexed owner queries and due work. New deletions capture the configured deadline. Legacy archives have no automatic purge. A conditional update resolves concurrent recoveries and purges. Workers lock due rows using SKIP LOCKED. Purge clears filenames, tags, folder associations and link password hashes and queues all payloads, including those submitted by other users. Delivery failures keep retryable cleanup state. Tombstones retain technical references, size, checksum, classification, version relationships, timestamps and audit evidence. This is application deletion with physical provider cleanup, without claims about forensic erasure or backup expiry.
+
+`resource_grants` gains expires_at and allow_download. The revised SQL function aggregates download access across all valid sources, propagates it with folder data permissions and uses internal mask bit 64 on the output only for metadata-only access. Existing bit values and API permission names are preserved. `organizations.external_sharing` defaults false. `share_links` stores unique digests, timestamps, policy flags and optional password hashes with composite references to the document and issuer. Triggers prevent stale links from surviving revision, classification, name, state or membership changes. Stop older application instances before applying V8. Validate a populated upgrade using `backend/src/test/verify-governance-upgrade.ps1` only against a disposable Compose database.

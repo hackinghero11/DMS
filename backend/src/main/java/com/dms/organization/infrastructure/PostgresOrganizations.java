@@ -24,6 +24,20 @@ class PostgresOrganizations implements OrganizationStore {
         this.jdbc = jdbc;
     }
 
+    public boolean externalSharing(UUID org) {
+        return jdbc.sql("SELECT external_sharing FROM dms.organizations WHERE id=:org")
+                .param("org",org).query(Boolean.class).single();
+    }
+
+    public void externalSharing(UUID org, boolean enabled) {
+        jdbc.sql("UPDATE dms.organizations SET external_sharing=:enabled WHERE id=:org")
+                .param("org",org).param("enabled",enabled).update();
+        if (!enabled) jdbc.sql("""
+                UPDATE dms.share_links SET revoked_at=now()
+                WHERE organization_id=:org AND external AND revoked_at IS NULL
+                """).param("org",org).update();
+    }
+
     @Override
     public void create(UUID org, String name, UUID owner) {
         jdbc.sql("INSERT INTO dms.organizations (id, name) VALUES (:org, :name)")

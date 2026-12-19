@@ -68,6 +68,7 @@ class SecurityConfiguration {
         var bearer = new DefaultBearerTokenResolver();
 
         http.authorizeHttpRequests(routes -> {
+                    routes.requestMatchers(HttpMethod.POST, "/api/v1/shares/inspect", "/api/v1/shares/content").permitAll();
                     routes.requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll();
                     routes.requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login",
                             "/api/v1/auth/refresh", "/api/v1/auth/logout",
@@ -98,7 +99,7 @@ class SecurityConfiguration {
                         .bearerTokenResolver(request -> {
                             String path = request.getServletPath();
                             return path.equals("/api/v1/auth/me") || path.equals("/api/v1/auth/session")
-                                    || path.equals("/api/v1/organizations") || path.startsWith("/api/v1/organizations/")
+                                    || path.startsWith("/api/v1/shares/") || path.equals("/api/v1/organizations") || path.startsWith("/api/v1/organizations/")
                                     ? bearer.resolve(request) : null;
                         })
                         .jwt(config -> config.jwtAuthenticationConverter(jwt -> authenticate(jwt, sessions))));

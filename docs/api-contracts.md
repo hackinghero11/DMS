@@ -61,7 +61,7 @@ All paths below are relative to `/api/v1/organizations/{organizationId}` and req
 | PUT /documents/{id}/name | Body `{ name }`. Returns updated metadata. The new extension must match the detected type. |
 | PUT /documents/{id}/folder | Body `{ folderId }`. Returns updated metadata. Use null for root. |
 | GET /documents/{id}/content | Streams the document with its validated media type, Content-Length, attachment and no-sniff headers, and no-store. |
-| DELETE /documents/{id} | Returns `204` after archival. The document and all versions are hidden and their bytes are retained. |
+| DELETE /documents/{id} | Returns `204` after archival. The document and all versions are hidden. Bytes remain until expiration or confirmed purge. |
 
 Folders contain `id`, nullable `parentId`, and `name`. Document metadata contains `id`, nullable `folderId`, `filename`, `originalFilename`, `contentType`, `sizeBytes`, `sha256`, `createdAt`, `modifiedAt`, `classification`, `tags`, and `status`. Available metadata omits the provider and key.
 
@@ -91,7 +91,7 @@ Use bearer authentication under `/api/v1/organizations/{org}`. Substitute `docum
 | GET /folders/{id} | Current visible folder metadata. |
 | GET /folders?shared=true | Non-owned visible folders at the projected root. Supply `folder` for children. |
 | GET /documents?shared=true | Non-owned visible documents at that location. A nonblank `q` searches across visible shared documents. Normal sort and paging apply. |
-| GET /{kind}/{id}/permissions | Owner, SHARE or MANAGE_PERMISSIONS. Direct assignments only. Returns `items`, `nextOffset` and the actor’s `delegable` rights for a user. Rows contain `subjectType, subjectId, label, permissions, editable, delegated` and compatibility fields `userId, email, permission`. |
+| GET /{kind}/{id}/permissions | Owner, SHARE or MANAGE_PERMISSIONS. Direct assignments only. Returns `items`, `nextOffset` and the actor’s `delegable` rights for a user. Rows contain `subjectType, subjectId, label, permissions, editable, delegated, expiresAt, allowDownload` and compatibility fields `userId, email, permission`. |
 | PUT /{kind}/{id}/permissions/{type}/{subject} | Add or replace one direct grant. Send JSON such as `{"permissions":["WRITE","READ"]}`. One to five distinct permissions. READ is implicit. Returns `204`. |
 | DELETE /{kind}/{id}/permissions/{type}/{subject} | Revoke an editable direct grant. Returns `204` even if already absent. Other applicable sources remain. |
 
@@ -131,4 +131,24 @@ Both lists default to limit 25 (1–100) and offset 0 (0–1,000,000). Lookahead
 
 Levels are PUBLIC, INTERNAL, CONFIDENTIAL and RESTRICTED. Send 0–12 tags with 1–32 ASCII letters, digits, spaces, underscores or hyphens each, starting with a letter or digit. Tags are trimmed, lowercased, deduplicated and sorted. Send [] to clear. See [classification policy](security.md#document-classification) before tightening a level.
 
-Audit items contain `id`, `organizationId`, `actorId`, `action`, `resourceType`, nullable `subjectId`, `occurredAt`, `outcome` and `requestId` (null on legacy entries). Example actions include ROLE_CHANGED, DOCUMENT_UPLOADED, DOCUMENT_CLASS_RESTRICTED, DOCUMENT_TAGS_CHANGED, DOCUMENT_GRANT_SET, DOCUMENT_GRANT_REVOKED, DOWNLOAD_AUTHORIZED and SCAN_BLOCKED. Tenant views omit global login and session activity and all inaccessible resource events.
+Audit items contain `id`, `organizationId`, `actorId` (null for external visitors), `action`, `resourceType`, nullable `subjectId`, `occurredAt`, `outcome` and `requestId` (null on legacy entries). Example actions include ROLE_CHANGED, DOCUMENT_UPLOADED, DOCUMENT_CLASS_RESTRICTED, DOCUMENT_TAGS_CHANGED, DOCUMENT_GRANT_SET, DOCUMENT_GRANT_REVOKED, DOWNLOAD_AUTHORIZED and SCAN_BLOCKED. Tenant views omit global login and session activity and all inaccessible resource events.
+
+## Sprint 6 lifecycle and sharing
+
+Workspace endpoints below are relative to `/api/v1/organizations/{org}`. Use bearer authentication. Page responses use `{items,nextOffset}` with limit 1–100 (default 25) and offset 0–1,000,000. Hidden items and wrong-tenant IDs return 404. Request timestamps are ISO 8601 with an explicit UTC offset.
+
+| Method and path | Input and result |
+| --- | --- |
+| POST /documents/{id}/versions/{v}/restore | No body. Owner, WRITE or legacy EDIT. Returns 201 with the new version. The source must belong to this available document. Each accepted request creates a revision. Check history before retrying after a lost response. |
+| DELETE /documents/{id} | Existing DELETE right. Returns 204, hides all versions and ends direct and link sharing. |
+| GET /trash | Owner’s unexpired archives ordered by deletion time. Items include id, filename, archivedAt and purgeAt (null for legacy archives). |
+| POST /trash/{id}/restore | Owner only. Returns 200 with current metadata at the private root. No previous shares are reopened. |
+| DELETE /trash/{id} | Owner only. Require `X-Confirm-Purge` equal to the document UUID. Returns 202 when irreversible deletion is queued. Missing or mismatched confirmation returns 400. |
+| GET /activity | Current visible documents only. Newest first. Each row contains id (event), documentId, filename (current name), action and occurredAt. No recipients, issuer or link IDs. |
+| PUT /{kind}/{id}/permissions/{type}/{subject} | Also accepts `expiresAt` (future, maximum ten years) and `allowDownload` (default true). Omit expiry to request an indefinite grant, subject to delegation limits. False is valid only with READ alone. Assignment pages return both fields. Metadata returns the effective allowDownload flag. |
+| GET or PUT /sharing-policy | Read as a member. Only OWNER can PUT `{"externalSharing":true}` or false. GET returns the same shape, PUT returns 204. Disabling revokes every external link. |
+| POST /documents/{id}/links | Document owner. Send expiresAt within the next 30 days, optional external and allowDownload booleans (both default false) and optional password (12 characters minimum, 72 UTF-8 bytes maximum). Returns 201 with `{id,token}` once. Incompatible classification or policy returns 409. |
+| GET /documents/{id}/links | Owner’s active links, paged. Fields are id, expiresAt, external, allowDownload and protectedByPassword. No retrievable secret. |
+| DELETE /documents/{id}/links/{linkId} | Document owner. Revoke by management ID. Returns 204. |
+
+Link readers POST JSON `{token,password?}` to `/api/v1/shares/inspect` for filename, contentType, sizeBytes and allowDownload, or `/api/v1/shares/content` for the authorized attachment. Present a valid member bearer for internal links. Anonymous readers must obtain the CSRF cookie and masked header token from `GET /api/v1/auth/csrf`. Missing CSRF protection returns 403. Missing or incorrect password, expired or revoked token, wrong membership and disabled downloads give a generic 404 for well-formed requests. Malformed inputs can return 400. Rate limits return 429. A link confers no workspace, history, search or ACL rights. See the [policy](security.md#sprint-6-sharing-and-recovery).

@@ -2,6 +2,8 @@
 
 The Java 21 Spring Boot modular monolith and React TypeScript client provide account authentication, organization management, and private file management. Sign in, open **Organizations**, and choose **My files** in an organization to use the explorer.
 
+Sprint 6 adds **Recycle bin**, **Activity**, version restore, expiring grants and optional password-protected sharing links. Follow the [lifecycle walkthrough](docs/frontend.md#sprint-6-walkthrough) and review the [security policy](docs/security.md#sprint-6-sharing-and-recovery) before enabling external links. Anonymous links start disabled. New archives expire after 30 days by default. Set `DMS_TRASH_RETENTION_DAYS` (1–3650) before rollout. Existing archives keep their indefinite deadlines. Back up the database and private storage together and stop all older backends before applying Flyway V8.
+
 Sprint 5 adds **Filters**, classification and tags under file details, and an **Audit log** for organization owners. See the [security assessment](docs/security-assessment.md), [classification policy](docs/security.md#document-classification) and [optional private ClamAV setup](docs/storage.md#optional-clamav-scanning). Back up storage and PostgreSQL together and stop older backend instances before upgrading. V7 requires PostgreSQL `pg_trgm` in `public`. Have the database operator install it first if the Flyway role cannot. Follow the [Windows commands](docs/frontend.md#start-on-windows) to rebuild both applications.
 
 Sprint 4.5 updates the React workspace. Run `npm.cmd --prefix frontend ci` after updating your checkout. See the [workspace guide](docs/frontend.md) for startup, screenshots and keyboard shortcuts.

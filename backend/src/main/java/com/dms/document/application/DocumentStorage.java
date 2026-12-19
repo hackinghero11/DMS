@@ -59,6 +59,9 @@ class DocumentStorage {
         if (!settings.cleanupEnabled()) return;
         try {
             for (int index = 0; index < 10; index++) {
+                if (!Boolean.TRUE.equals(transactions.execute(tx -> store.expireOne()))) break;
+            }
+            for (int index = 0; index < 10; index++) {
                 boolean found = Boolean.TRUE.equals(transactions.execute(tx -> store.claimCleanup(now()).map(object -> {
                     remove(object);
                     return true;

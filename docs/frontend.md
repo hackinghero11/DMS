@@ -1,10 +1,10 @@
-# Folio workspace · Sprint 5
+# Folio workspace · Sprint 6
 
 ## Start on Windows
 
-Start Docker Desktop. Use an existing checkout with a configured private `.env`, local storage, JDK 21+, Node 24 and npm 11. For a fresh setup, follow the [repository setup](../README.md#run-locally) to generate credentials first. Preserve your existing volumes and configuration. If your installation predates Flyway V7, follow the [upgrade instructions](mvp-demo.md#start-the-app) before first launch.
+Start Docker Desktop. Use an existing checkout with a configured private `.env`, local storage, JDK 21+, Node 24 and npm 11. For a fresh setup, follow the [repository setup](../README.md#run-locally) to generate credentials first. Preserve your existing volumes and configuration. If your installation predates Flyway V8, follow the [upgrade instructions](mvp-demo.md#start-the-app) before first launch.
 
-From the project root in PowerShell, run the following. Stop any existing Vite process first. The frontend dependency installation includes the local font and icon packages. V7 runs at backend startup. Check the [PostgreSQL prerequisite](database.md#v7-governance) first. The Sprint 4.5 screenshots below predate the new controls.
+From the project root in PowerShell, run the following. Stop any existing Vite process first. The frontend dependency installation includes the local font and icon packages. Flyway applies migrations through V8 at backend startup. Check the [PostgreSQL prerequisite](database.md#v7-governance) first. The Sprint 4.5 screenshots below predate the new controls.
 
 ```powershell
 Push-Location backend
@@ -51,3 +51,11 @@ Use a disposable development stack with Mailpit. After installing dependencies, 
 2. Combine the filename search with **Filters** for tag, owner email, type, class and inclusive UTC dates. Remove a chip or use **Clear filters**. Shared with me also enforces its non-owner filter.
 3. As organization OWNER open **Audit log**, filter by action, actor UUID or outcome and expand an entry for its target and request reference. **Export page** downloads fresh authorized JSON. Store it securely. A private document belonging to another user stays invisible until shared.
 4. If the upload is blocked, do not retry the same file as a different type. If checks are temporarily unavailable, contact the operator or retry after recovery. A throttled request must wait for the rate window.
+
+## Sprint 6 walkthrough
+
+1. Choose **Version history** from a file's actions, upload a revision, and compare sizes and SHA-256 values. **Restore version** makes a new current revision. Links to the previous revision close.
+2. Choose **Archive**, confirm, then check **Recycle bin**. **Restore file** returns the document privately to My files. **Delete forever** requires confirmation and queues all stored versions for removal.
+3. Under **Share**, select a recipient, set an optional UTC expiry and choose READ alone, then clear **Allow download** for details-only access. Other independent grants may still permit downloads. Check **Activity** for recent visible changes.
+4. For member links, open **Share → Sharing links**. Choose lifetime, password and download access. Copy the private link immediately. Members should sign in before opening it. A recipient who signs in later must reopen the original link.
+5. For external access, an organization OWNER opens **People & teams → Members → External sharing policy** and confirms enabling external links. The document owner sets PUBLIC in file details and explicitly selects the anonymous option when creating the link. Test with a separate browser profile. Use **Revoke link** or disable external links for the whole organization.

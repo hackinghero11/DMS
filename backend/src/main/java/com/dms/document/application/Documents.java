@@ -25,9 +25,13 @@ public class Documents {
     private final StorageSettings settings;
     private final Clock clock;
     private final UploadScanner scanner;
+    private final int retentionDays;
 
     Documents(Organizations organizations, DocumentStore store, DocumentStorage storage,
-              TransactionTemplate transactions, StorageSettings settings, Clock clock, UploadScanner scanner) {
+              TransactionTemplate transactions, StorageSettings settings, Clock clock, UploadScanner scanner,
+              @org.springframework.beans.factory.annotation.Value("${DMS_TRASH_RETENTION_DAYS:30}") int retentionDays) {
+        if (retentionDays < 1 || retentionDays > 3650) throw new IllegalArgumentException("Trash retention must be 1..3650 days");
+        this.retentionDays = retentionDays;
         this.scanner = scanner;
         this.organizations = organizations;
         this.store = store;
@@ -225,8 +229,46 @@ public class Documents {
     public void delete(Scope scope, UUID id) {
         authorize(scope, true);
         Scope tree = authorizedOwner(scope, Resource.documents, id, Permission.DELETE);
-        store.archive(tree, id);
+        store.archive(tree, id, retentionDays);
         event(scope, "DOCUMENT_ARCHIVED", id);
+    }
+
+    @Transactional
+    public Version restoreVersion(Scope scope, UUID id, UUID source) {
+        authorize(scope,true);
+        writable(scope,id);
+        findVersion(scope,id,source);
+        UUID version = UUID.randomUUID();
+        store.restoreVersion(scope,id,source,version);
+        event(scope,"DOCUMENT_VERSION_RESTORED",id);
+        return findVersion(scope,id,version);
+    }
+
+    @Transactional
+    public Page<Trash> trash(Scope scope, int limit, int offset) {
+        authorize(scope,false);
+        return Page.from(store.trash(scope,limit+1,offset),limit,offset);
+    }
+
+    @Transactional
+    public Page<Activity> activity(Scope scope, int limit, int offset) {
+        authorize(scope,false);
+        return Page.from(store.activity(scope,limit+1,offset),limit,offset);
+    }
+
+    @Transactional
+    public Item recover(Scope scope, UUID id) {
+        authorize(scope,true);
+        if (!store.recover(scope,id)) throw new Rejected(HIDDEN);
+        event(scope,"DOCUMENT_RECOVERED",id);
+        return item(scope,id);
+    }
+
+    @Transactional
+    public void purge(Scope scope, UUID id) {
+        authorize(scope,true);
+        if (!store.purge(scope,id,false)) throw new Rejected(HIDDEN);
+        event(scope,"DOCUMENT_PURGE_QUEUED",id);
     }
 
     @Transactional
@@ -299,6 +341,12 @@ public class Documents {
 
     @Transactional
     public void grant(Scope scope, Resource kind, UUID id, Subject type, UUID subject, int rights, boolean legacy) {
+        grant(scope,kind,id,type,subject,rights,legacy,null,true);
+    }
+
+    @Transactional
+    public void grant(Scope scope, Resource kind, UUID id, Subject type, UUID subject, int rights, boolean legacy,
+                      OffsetDateTime expiresAt, boolean download) {
         authorize(scope, true);
         var access = sharing(scope,kind,id,legacy);
         boolean owner = access.ownedBy(scope);
@@ -312,7 +360,9 @@ public class Documents {
             if (tier == Classification.RESTRICTED || (tier == Classification.CONFIDENTIAL &&
                     (!owner || type != Subject.USER || (rights & 24) != 0))) throw new Rejected(CONFLICT);
         }
-        store.setGrant(scope,kind,id,type,subject,rights,owner);
+        if (expiresAt != null && (!expiresAt.isAfter(now()) || expiresAt.isAfter(now().plusYears(10)))) throw new Rejected(INVALID);
+        if (!download && rights != Permission.READ.bit) throw new Rejected(INVALID);
+        store.setGrant(scope,kind,id,type,subject,rights,owner,expiresAt,download);
         String target = kind == Resource.documents ? "DOCUMENT" : "FOLDER";
         event(scope,target + (rights == 0 ? "_GRANT_REVOKED" : "_GRANT_SET"),id);
     }
@@ -333,6 +383,7 @@ public class Documents {
         var request = transactions.execute(tx -> {
             authorize(scope, false);
             var current = item(scope, id);
+            if (!current.allowDownload()) throw new Rejected(HIDDEN);
             event(scope, "DOWNLOAD_AUTHORIZED", id);
             if (version == null) return new DownloadRequest(current.filename(), current.contentType(), current.sizeBytes(), available(scope,id));
             var selected = findVersion(scope,id,version);
@@ -345,7 +396,7 @@ public class Documents {
     @Transactional
     public void checkDownload(Scope scope, UUID id) {
         authorize(scope, false);
-        available(scope, id);
+        if (!item(scope,id).allowDownload()) throw new Rejected(HIDDEN);
     }
 
     private FileLocation available(Scope scope, UUID id) {

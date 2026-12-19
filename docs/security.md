@@ -38,18 +38,18 @@ Names reject separators and control characters. Uploads are bounded, validate si
 
 ## Resource authorization
 
-Start from denial. A valid, enabled account with an active membership in the URL organization is required on every operation. Organization OWNER and ADMIN manage the directory. Neither role overrides a resource ACL. Ownership is a separate immutable user ID. New root resources belong to the actor and start private. The root itself has no sharable identifier. A file uploaded into someone else’s writable folder belongs to that tree’s owner. Submission and audit records identify the actual actor. See the [administrative recovery policy](recovery-policy.md).
+Start from denial. A valid, enabled account with active membership in the URL organization is required on every workspace operation. The isolated link endpoints below have a separate capability policy. Organization OWNER and ADMIN manage the directory. Neither role overrides a resource ACL. Ownership is a separate immutable user ID. New root resources belong to the actor and start private. The root itself has no sharable identifier. A file uploaded into someone else’s writable folder belongs to that tree’s owner. Submission and audit records identify the actual actor. See the [administrative recovery policy](recovery-policy.md).
 
 | Authority | Allowed operations |
 | --- | --- |
 | No applicable grant | No listing, path, count, search hit, metadata, bytes, ACL or mutation. |
-| READ | Discover this resource, see metadata, browse visible children, read and download all document versions. All grants imply READ. |
-| WRITE | Rename a document, add versions or upload documents to a folder. A non-owner may rename a folder only when its immediate parent is visible. |
+| READ | Discover this resource, see metadata, browse visible children, and see version metadata. READ defaults to download access across versions. An explicitly metadata-only grant cannot download. All grants imply READ. |
+| WRITE | Rename a document, add or restore versions or upload documents to a folder. A non-owner may rename a folder only when its immediate parent is visible. |
 | DELETE | Archive a document and its history or deactivate an empty folder. No recursive delete. |
 | SHARE | Inspect direct assignments. Give READ to other active individuals and change or revoke those grants. |
 | MANAGE_PERMISSIONS | Inspect direct assignments. Delegate any subset of the READ, WRITE and DELETE directly conferred on this resource by the owner to this individual. Only the delegate’s own outgoing assignments are editable. |
 | Resource owner | All five permissions, structure changes, grants to groups, granting sharing authority to individuals and replacing or revoking any direct assignment. |
-| Legacy EDIT | READ plus adding versions. Retained for V5 clients. It confers no rename or delegation authority. |
+| Legacy EDIT | READ plus adding and restoring versions. Retained for V5 clients. It confers no rename or delegation authority. |
 
 ### Inheritance and revocation
 
@@ -94,12 +94,12 @@ A server-generated UUID correlates HTTP responses and events. Never log secrets,
 
 ## Document classification
 
-The document owner alone can change classification or tags in either direction. An organization role or grant, including MANAGE_PERMISSIONS, cannot do so. Every level requires a valid session, active organization membership, available document and ordinary ACL visibility. The current policy applies to the full version history.
+The document owner alone can change classification or tags in either direction. An organization role or grant, including MANAGE_PERMISSIONS, cannot do so. Workspace access at every level requires a valid session, active organization membership, available document and ordinary ACL visibility. Sharing links have their own narrower policy below. The current policy applies to the full version history.
 
 | Level | Permitted sharing |
 | --- | --- |
 | INTERNAL | Default for new and existing documents. Existing explicit and inherited ACL rules apply. |
-| PUBLIC | A label approving ordinary sharing within Folio. No automatic access, anonymous route, internet publication or public object URLs. |
+| PUBLIC | Eligible for an explicit external link only when organization policy allows. No automatic access or public storage URLs. |
 | CONFIDENTIAL | Only at the owner's root. Owner-issued direct USER grants may carry data rights (READ, WRITE, DELETE or the compatible READ + EDIT). No delegation, group grants, SHARE or MANAGE_PERMISSIONS. |
 | RESTRICTED | Only at the owner's root. Only the document owner has access. |
 
@@ -112,3 +112,12 @@ Active organization OWNER is the only audit role. The application checks this ex
 Successful session, organization, document, permission and classification changes and authorized download starts require their audit writes. Failed API requests are recorded separately after the response, with fixed categories, no supplied target ID and a tenant only for a verified active member. Denial logging failures report the correlation UUID only. Exports repeat all checks and append AUDIT_EXPORTED. Download authorization and export events establish that access was authorized. They cannot establish complete transfer.
 
 The runtime has no audit edit or delete API. A database trigger rejects update, delete and truncate. Privileged operators can still alter triggers, forge records or replace a database, and a compromised writer can append false events. Protect exports, monitor storage growth and arrange independently retained and verified copies for regulated use.
+
+## Sprint 6 sharing and recovery
+
+- Resource grants keep their additive behavior. Expired grants are excluded in SQL before inheritance and paging. A delegated grant ends no later than the issuer's direct authority. Changing the issuer's rights or expiry clears dependent grants. READ alone supports details-only access, including version metadata. Downloads of current and historical bytes require at least one live download source. Another ACL or a separate valid sharing link can independently permit downloading. Download restrictions cannot prevent screenshots, copying displayed information or redistribution of previously received bytes.
+- Only document owners can issue, enumerate and revoke links. All links are read-only and expire within 30 days. An internal link permits any active member of that organization holding the secret to access this file through the link endpoint. It works independently of direct ACLs. PUBLIC and INTERNAL support internal links. CONFIDENTIAL and RESTRICTED disallow all links.
+- Anonymous access starts disabled. An organization OWNER must enable the policy, a document owner must mark the file PUBLIC and explicitly issue an external link, and the visitor must present its token and any required password. Disabling the policy permanently closes existing external links. A new revision, version restore, rename, classification change, archive or issuer membership removal closes document links. Moving a document keeps explicit links intact. Removing a recipient’s ACL does not revoke a separate capability. Review both lists.
+- Each token uses 32 SecureRandom bytes encoded as unpadded base64url. PostgreSQL stores the SHA-256 digest. BCrypt cost 12 protects optional passwords. Send the password separately. Only the issuance response returns the token. Use HTTPS and `/share#<token>`. The client removes the fragment on mounting the link page. Keep secrets out of query strings, telemetry, access logs, browser storage and screenshots. Shared devices, browser history before removal, clipboard history and malicious extensions remain risks.
+- Link creation uses a 30-request account budget and redemption uses a 30-request peer budget per configured rate window. Apply trusted ingress controls too. Capability checks repeat after password verification, before sending bytes and each MiB. Signed-in membership and session checks apply to internal links. Successful external link activity never exposes a visitor's account ID to a foreign organization. Application-mediated streams retain attachment, no-store and content-type protections.
+- DELETE authorizes archival only. Active document owners alone see the recycle bin or authorize recovery and permanent removal. Restoration always returns to private root, even when the previous folder still exists. This avoids accidental inherited access after folder moves or new grants. Trash expiry and confirmation are enforced by the server. Remaining audit and storage considerations are in the [storage guide](storage.md#recovery-and-limits).

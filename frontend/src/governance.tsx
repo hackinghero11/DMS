@@ -59,7 +59,8 @@ export function Governance({ file, path, saved }: {file: Policy; path: string; s
     </select></label>
     <p>{level==='RESTRICTED' ? 'Owner only. Saving removes every direct grant.' :
       level==='CONFIDENTIAL' ? 'Only direct personal data grants remain. Group, delegated and sharing grants will be removed.' :
-      'Access requires membership and permission, even for PUBLIC files.'}
+      'PUBLIC alone grants no access. Only PUBLIC files can have external links, when enabled.'}
+      {level!==file.classification && ' Changing classification revokes all sharing links.'}
       {file.folderId && ' Move to My files root to use Confidential or Restricted.'}</p>
     <label>Tags<input name="tags" maxLength={420} defaultValue={file.tags.join(', ')} placeholder="finance, planning"/></label>
     <p>Up to 12 comma-separated tags, 32 characters each. Start with a letter or digit. Use English letters, digits, spaces, hyphens or underscores.</p>
@@ -68,7 +69,7 @@ export function Governance({ file, path, saved }: {file: Policy; path: string; s
   </form>;
 }
 
-type Entry = {id:string; action:string; actorId:string; subjectId:string|null; outcome:string; occurredAt:string; requestId:string|null};
+type Entry = {id:string; action:string; actorId:string|null; subjectId:string|null; outcome:string; occurredAt:string; requestId:string|null};
 type Page = {items:Entry[];nextOffset:number|null};
 export function AuditDashboard() {
   const {org} = useParams();
@@ -119,7 +120,7 @@ export function AuditDashboard() {
       <>{!page.items.length && <p>No visible events on this page.</p>}
         {page.items.map(item => <details key={item.id}>
           <summary><strong>{item.action}</strong><span className="role-chip">{item.outcome}</span> <time>{new Date(item.occurredAt).toLocaleString()}</time></summary>
-          <dl><dt>Actor</dt><dd>{item.actorId}</dd><dt>Target</dt><dd>{item.subjectId ?? 'Withheld'}</dd>
+          <dl><dt>Actor</dt><dd>{item.actorId ?? 'External visitor'}</dd><dt>Target</dt><dd>{item.subjectId ?? 'Withheld'}</dd>
           <dt>Request</dt><dd>{item.requestId ?? 'Historical event'}</dd></dl>
         </details>)}
         <div className="pagination"><button disabled={!offset} onClick={() => setOffset(offset-25)}>Previous</button>

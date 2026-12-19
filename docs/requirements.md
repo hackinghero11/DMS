@@ -15,7 +15,7 @@ Sprint 1 establishes email and password accounts and secure browser sessions. Th
 | R7 | Deploy and recover the application safely. | Development runs with private services through Docker Compose. Release verification exercises migration from an earlier schema, restoration of database and bytes, and outage behavior. |
 | R8 | Classify documents and search by metadata. | Document owners control tags and levels. Raising classification removes incompatible access and downgrading never recreates a grant. Filename, tag, owner, type, level and UTC date queries operate on visible rows before paging. |
 
-The initial release includes title search, authenticated resource sharing, and permission-controlled archival. Public links, full-text indexing or OCR, inline rendering, external sharing, self-service organization administration, restore and purge UI, and native API clients require separate scope. Archived bytes remain private and are retained until disposition is approved and implemented.
+Sprint 6 extends R4–R6. Version restoration appends history, archived files are recoverable only by the original owner before expiry, and permanent deletion queues all payloads. Controlled links expire and can be revoked. Public access requires explicit policy and PUBLIC classification. Activity is limited to currently readable files. OCR, inline previews, legal holds and native clients remain outside this sprint.
 
 ## Cross-cutting acceptance criteria
 

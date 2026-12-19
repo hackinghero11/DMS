@@ -60,6 +60,17 @@ public class Organizations {
         store.event(organization, actor, event, subject);
     }
 
+    public boolean externalSharing(UUID org, UUID actor) {
+        authorize(org,actor,false);
+        return store.externalSharing(org);
+    }
+
+    public void externalSharing(UUID org, UUID actor, boolean enabled) {
+        require(authorize(org,actor,true)==Role.OWNER,FORBIDDEN);
+        store.externalSharing(org,enabled);
+        store.event(org,actor,enabled ? "EXTERNAL_SHARING_ENABLED" : "EXTERNAL_SHARING_DISABLED",org);
+    }
+
     public Page<Member> members(UUID org, UUID actor, UUID department, UUID team, int size, int offset) {
         authorize(org, actor, false);
         if (department != null) requireUnit(org, null, department);

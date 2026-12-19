@@ -8,3 +8,7 @@ Organization administration is separate from access to content. There is no admi
 4. Without a reviewed recovery mechanism, the resource remains inaccessible to administrators unless already explicitly authorized. A future exceptional transfer must preserve versions, re-evaluate shares, record before and after authority, notify affected parties and receive independent review. Disaster recovery restores paired database and binary backups with the same access rules.
 
 See [effective access](security.md#resource-authorization) and [limitations](limitations.md).
+
+## Recycle bin
+
+An active document owner can recover an archived document before its deadline through **Recycle bin**. A collaborator with DELETE cannot recover or permanently delete it. Recovery always uses the original owner's private root with previous direct and link shares closed. Re-share explicitly after checking classification. An inactive membership does not pause the deadline. Confirm retention settings and backup policies before deployment. A permanent removal request cannot be reversed through the application.

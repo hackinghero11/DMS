@@ -11,6 +11,8 @@ import com.dms.organization.application.OrganizationModels.Role;
 import com.dms.organization.application.OrganizationModels.Unit;
 
 public interface OrganizationStore {
+    boolean externalSharing(UUID org);
+    void externalSharing(UUID org, boolean enabled);
     void create(UUID org, String name, UUID owner);
     List<Organization> organizations(UUID user, int limit, int offset);
     Optional<Organization> organization(UUID org, UUID user);

@@ -32,7 +32,11 @@ BEGIN
        RAISE EXCEPTION 'rights changed';
     END IF;
   END LOOP;
-  IF (SELECT count(*) FROM dms.documents WHERE classification='INTERNAL' AND tags='{}')<>1 THEN RAISE EXCEPTION 'bad metadata'; END IF;
+  IF (SELECT count(*) FROM dms.documents WHERE classification='INTERNAL' AND tags='{}')<>2 THEN RAISE EXCEPTION 'bad metadata'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM dms.document_versions WHERE version_id=object_id) THEN RAISE EXCEPTION 'version ID changed'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM dms.documents WHERE status='ARCHIVED' AND archived_at IS NOT NULL AND purge_at IS NULL)
+    THEN RAISE EXCEPTION 'legacy archive not preserved'; END IF;
+  IF EXISTS (SELECT 1 FROM dms.organizations WHERE external_sharing) THEN RAISE EXCEPTION 'unsafe external policy'; END IF;
   IF (SELECT count(*) FROM dms.resource_grants)<>2 THEN RAISE EXCEPTION 'bad count'; END IF;
 END $$;
 DO $$
@@ -52,7 +56,7 @@ BEGIN
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'delete trigger missing'; END IF;
 END $$;
-SELECT 'Populated V5 through V7 and append-only checks passed';
+SELECT 'Populated V5 through V8 and append-only checks passed';
 ROLLBACK;
 '@
 $script = @(
@@ -61,6 +65,9 @@ $script = @(
     $old
     (Get-Content "$migrations/V6__*" -Raw)
     (Get-Content "$migrations/V7__*" -Raw)
+    "INSERT INTO dms.documents(organization_id,owner_id,id,filename,original_filename,storage_provider,storage_key,content_type,size_bytes,sha256,status)
+     SELECT organization_id,owner_id,gen_random_uuid(),filename,original_filename,storage_provider,gen_random_uuid(),content_type,size_bytes,sha256,'ARCHIVED' FROM dms.documents;"
+    (Get-Content "$migrations/V8__*" -Raw)
     $check
 ) -join "`n"
 $script | docker compose -p $Project exec -T postgres sh -ec 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'

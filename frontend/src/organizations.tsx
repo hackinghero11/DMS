@@ -1,3 +1,4 @@
+import { SharingPolicy } from './lifecycle';
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -159,6 +160,7 @@ function Members({ path, role, revision, reload }: { path: string; role: Role; r
   const { run, error, busy } = useAction(reload);
   return <section>
     <h2>Members</h2>
+    {role === 'OWNER' && <SharingPolicy path={path}/>}
     {role !== 'MEMBER' && <Invite path={path} />}
     {error && <p role="alert">{error}</p>}
     <ListPage<Member> path={path + '/members'} revision={revision} render={items => <ul className="org-list roster">

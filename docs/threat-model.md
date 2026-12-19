@@ -45,3 +45,16 @@ Browser requests cross a same-origin ingress into Spring Security. Application s
 | Audit. An administrator probes a private event, edits history or exports unrelated records | Explicit owner check and scoped SQL for every export page, fixed action vocabulary, no guessed target IDs, append-only trigger, no write endpoint | Privileged tampering, export redistribution, denial-event floods and logging gaps during database outage require independent monitoring and retention. |
 
 Use the [security assessment and manual cases](security-assessment.md) for verification scope and deployment decisions.
+
+## Sprint 6 lifecycle and link review
+
+| Risk | Enforcement and test evidence |
+| --- | --- |
+| Replacing history or pairing a foreign version with an accessible document | Tenant, document and version join, write authorization and organization lock. Restoration appends a new version. Concurrent uploads, replay and historical byte checks run on local storage and MinIO. |
+| Archived data resurfaces through search, activity or a changed destination folder | Only AVAILABLE resources participate. Recovery checks owner and deadline, clears grants and returns to private root. Tests delete the original folder and check activity and download denial after recovery. |
+| Cleanup races recovery or misses a collaborator's upload | Conditional archive transition plus row locking. Cleanup follows version payload references within the organization, irrespective of submitting user. Failed storage deletes remain queued. Backups and versioned object stores need operator lifecycle rules. |
+| Expiry or metadata-only access bypass | Live SQL evaluation before tree traversal. All downloads check the effective download flag, including previous revisions. An independent allow source still applies. Delegate deadlines are capped at the authority deadline. |
+| Token theft, forwarding or stale link | Random hashed capability, bounded lifetime, optional BCrypt password, TLS requirement, Redis rate limits and generic rejection. Verify membership or the explicit external policy and PUBLIC on each redemption. Revision triggers revoke old links. Forwarding, screenshots and compromised clients remain risks. |
+| Cross-tenant activity disclosure | The feed joins currently visible resources, omits recipients and personal identifiers, and pages only matching events. External visitors have no actor ID in tenant audit output even when signed into a separate organization. |
+
+Only the two capability POST endpoints accept external presentations. No link consumer can browse the organization or enumerate files, issue ACLs or restore versions by presenting a link. No independent penetration test was performed.

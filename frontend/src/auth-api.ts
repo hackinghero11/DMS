@@ -117,6 +117,20 @@ export function authorizedRequest<T>(path: string, method = 'GET', body?: object
   });
 }
 
+export function purgeFile(path:string,id:string) {
+  return withAccess(credential=>request(path,{method:'DELETE',headers:{
+    Authorization: 'Bearer '+credential.accessToken,'X-Confirm-Purge':id
+  }}));
+}
+
+export function presentLink(signedIn:boolean,download:boolean,body:{token:string;password:string}) {
+  const path='/api/v1/shares/'+(download?'content':'inspect');
+  const send=(headers:Record<string,string>)=>request(path,{method:'POST',body:JSON.stringify(body),
+    headers:{...headers,'Content-Type':'application/json'}});
+  if(signedIn) return withAccess(credential=>send({Authorization:'Bearer '+credential.accessToken}));
+  return cookieOperation(async()=>send({'X-CSRF-TOKEN':await csrfHeader()}));
+}
+
 export function authorizedDownload(path: string): Promise<Response> {
   return withAccess(credential => request(path, { headers: { Authorization: `Bearer ${credential.accessToken}` } }));
 }

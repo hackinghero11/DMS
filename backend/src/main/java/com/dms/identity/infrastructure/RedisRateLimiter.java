@@ -48,6 +48,11 @@ class RedisRateLimiter implements RateLimiter {
     }
 
     @Override
+    public void checkLink(String peer) {
+        check("share",peer,30);
+    }
+
+    @Override
     public void checkRefresh(String peer) {
         check("refresh", peer, 180);
     }

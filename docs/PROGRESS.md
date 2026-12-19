@@ -1,5 +1,31 @@
 # Progress log
 
+## Sprint 6 · Lifecycle, recovery and secure sharing · 19 December 2026
+
+Extended the existing scoped, immutable version and storage flows. A restore adds a fresh version ID and number referring to the selected immutable payload. Owner-only recycle bin recovery always returns to private root. Confirmed purge and retention expiry queue the entire history through provider-specific cleanup. The default for new deletions is 30 days. Existing archives have no automatic deadline.
+
+Implemented expiring and metadata-only grants, link creation and revocation, optional BCrypt passwords, membership checks and an explicit organization OWNER policy for anonymous PUBLIC links. Added owner policy settings, version recovery, link access, recycle bin and a current-visibility activity feed in React. See [API](api-contracts.md#sprint-6-lifecycle-and-sharing), [schema](database.md#v8-lifecycle), [security](security.md#sprint-6-sharing-and-recovery), [threat model](threat-model.md#sprint-6-lifecycle-and-link-review) and [walkthrough](frontend.md#sprint-6-walkthrough).
+
+### Verification report
+
+Used only the isolated `folio-s6` Compose project with synthetic users and files, loopback PostgreSQL 26432, Redis 27379, SMTP 21026, Mailpit 28026, backend 18086, MinIO 29006 and browser 15176. Supplied credentials at runtime. Used JDK 26 targeting Java 21, Java 21 in Docker and the existing Node toolchain.
+
+| Command | Observed result |
+| --- | --- |
+| `docker compose -p folio-s6 -f compose.yaml -f compose.minio.yaml up -d --wait postgres redis mailpit minio` | Services started. Clean install applied eight migrations. Confirmed eight successful Flyway version records. |
+| `& .\backend\src\test\verify-governance-upgrade.ps1 -Project folio-s6` | Populated V5 through V8 rollback fixture passed, preserving old version IDs and grants, legacy archives, disabled external policy and audit protections. |
+| From backend, `.\mvnw.cmd -B -ntp -Pintegration verify` | 35 integration tests passed (19 document, 11 identity, 5 organization). Four unit tests passed and the Windows symlink test skipped. Both filesystem tests passed under JUnit Platform in a separate Java 21 Linux container with read-only mounts and networking disabled. |
+| From backend, `.\mvnw.cmd -B -ntp -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` | All 19 document tests passed with S3 path-style access to isolated MinIO, test bucket folio-s6-test and Redis DB 1. |
+| Focused `-Dit.test=DocumentFlowIT#links*` verification | Reran on both providers after the final audit privacy change. Each passed, including the outsider ID assertion. |
+| `npm.cmd --prefix frontend run build` and `npm.cmd --prefix frontend audit --audit-level=moderate` | TypeScript and Vite passed with nonblocking module directive warnings. No known npm findings. No separate lint script. |
+| `docker compose -p folio-s6 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml up -d --build backend` and `npm.cmd --prefix frontend test` | The final Java 21 container started, and all five Chromium workflows passed in 1.4 minutes. |
+
+For browser verification set DMS_PUBLIC_ORIGIN=http://127.0.0.1:15176, DMS_TEST_WEB_PORT=15176, DMS_TEST_MAILBOX=http://127.0.0.1:28026 and DMS_DEV_API_TARGET=http://127.0.0.1:18086. Browser and provider suites ran sequentially. The document workflow compared recovered bytes and exercised a second browser with a password-protected external link, then revoked the link and checked rejection.
+
+Intermediate tests caught missing optional link flags (400) and a test client missing anonymous CSRF credentials (403). Defaults now fail closed. The test explicitly checks 403, then presents a genuine CSRF cookie and header. Review also found that signed-in external visitors could have their UUID exposed in another tenant's audit view. External events omit visitor identity.
+
+Release considerations include forwarding and copying, expiry of inactive owners’ trash, asynchronous provider deletion, metadata tombstones, backup and bucket retention and the absence of legal holds. No real AWS deployment, external mail delivery, live antivirus run or penetration test was performed. Follow [Windows startup](frontend.md#start-on-windows) after paired backups and stopping older application instances. The isolated stack and its three synthetic volumes were removed. No normal installation was upgraded during verification. Checked 137 internal Markdown links. A working-tree scan for common secret formats found no matches.
+
 ## Sprint 5 · Governance, search and security · 19 December 2026
 
 Implemented V7, owner-managed classifications and tags, indexed search over the existing visibility model, an organization OWNER audit dashboard and bounded JSON export. Added correlated session, identity, denial and governance events, scan controls, transfer and refresh limits, API headers, and runtime package fixes. Updated [architecture](architecture.md), [database](database.md#v7-governance), [API](api-contracts.md#sprint-5-governance-and-audit), [threat model](threat-model.md), [security assessment and manual VAPT plan](security-assessment.md) and [workspace walkthrough](frontend.md#sprint-5-walkthrough).

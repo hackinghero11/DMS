@@ -328,3 +328,13 @@ section[aria-label="Invite a member"] label { flex:1 1 220px }
   .audit .org-inline label { width:100% }
   .grid .documents .access { font-size:0 }
 }
+
+.lifecycle h1 svg,.link-options summary svg { vertical-align:middle }
+.lifecycle .org-list>li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; overflow-wrap:anywhere }
+.lifecycle small,.checksum { display:block; margin:6px 0; overflow-wrap:anywhere }
+.link-options { border:1px solid var(--line); border-radius:12px; padding:14px; background:var(--rail); margin:18px 0 }
+.link-options summary { color:var(--accent); font-weight:600; cursor:pointer }
+.link-options form { margin:14px 0 }
+.link-options .org-list>li { background:var(--paper) }
+.sharing fieldset { margin-bottom:14px }
+.account-card [hidden] { display:none }

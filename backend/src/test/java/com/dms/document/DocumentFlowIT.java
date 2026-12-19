@@ -644,6 +644,163 @@ class DocumentFlowIT {
         upload(owner,org+"/documents","limited.txt","text/plain","example".getBytes(),429);
     }
 
+    @Test
+    void restoresImmutableRevisionsAndRecoversOnlyToPrivateRoot() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var member=join(owner,org);
+        String folder=folder(owner,org,null,"Before");
+        String path=file(owner,org,folder,"history.txt");
+        String versions=path+"/versions";
+        String id=orgId(path).toString();
+        String trash=org+"/trash/"+id;
+        String restore=versions+"/"+id+"/restore";
+        String assignment=path+"/permissions/USER/"+member.id();
+        grant(owner,assignment,204,"READ");
+        var second=upload(owner,versions,"second.txt","text/plain","revision two".getBytes(),201);
+        jsonCall("POST",restore,member,null,404);
+        var third=jsonCall("POST",restore,owner,null,201);
+        assertThat(third.path("versionNumber").asInt()).isEqualTo(3);
+        assertThat(third.path("id").asString()).isNotEqualTo(id);
+        assertThat(third.path("sha256").asString()).isEqualTo(
+                jsonCall("GET",versions+"/"+id,owner,null,200).path("sha256").asString());
+        assertThat(send("GET",path+"/content",member,null,null).body()).isEqualTo("confidential".getBytes());
+        assertThat(send("GET",versions+"/"+second.path("id").asString()+"/content",member,null,null).body())
+                .isEqualTo("revision two".getBytes());
+        assertThat(jsonCall("GET",org+"/activity",member,null,200).toString()).contains("DOCUMENT_VERSION_RESTORED");
+        jsonCall("DELETE",path,owner,null,204);
+        jsonCall("DELETE",org+"/folders/"+folder,owner,null,204);
+        assertThat(jsonCall("GET",org+"/trash",member,null,200).path("items").size()).isZero();
+        assertThat(jsonCall("GET",org+"/trash",owner,null,200).toString()).contains("history.txt","purgeAt");
+        assertThat(jsonCall("GET",org+"/documents?q=history",owner,null,200).path("items").size()).isZero();
+        jsonCall("POST",trash+"/restore",member,null,404);
+        jsonCall("GET",versions+"/"+id+"/content",owner,null,404);
+        var recovered=jsonCall("POST",trash+"/restore",owner,null,200);
+        assertThat(recovered.path("folderId").isNull()).isTrue();
+        jsonCall("GET",path,member,null,404);
+        assertThat(jsonCall("GET",org+"/activity?limit=1",member,null,200).path("items").size()).isZero();
+        assertThat(jsonCall("GET",versions,owner,null,200).path("items").size()).isEqualTo(3);
+        jsonCall("DELETE",path,owner,null,204);
+        jsonCall("DELETE",trash,owner,null,400);
+        assertThat(purge(member,trash)).isEqualTo(404);
+        assertThat(purge(owner,trash)).isEqualTo(202);
+        jsonCall("POST",trash+"/restore",owner,null,404);
+        waitFor(()->jdbc.sql("SELECT count(*) FROM dms.documents WHERE organization_id=:org AND status='DELETED' AND filename='[deleted]'")
+                .param("org",orgId(org)).query(Integer.class).single()==2);
+    }
+
+    private int purge(Account actor, String path) throws Exception {
+        var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path))
+                .header("Authorization","Bearer "+actor.access()).header("X-Confirm-Purge",orgId(path).toString()).DELETE();
+        return client.send(request.build(),HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    @Test
+    void retentionDeletesOnlyDueObjects() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        String path=file(owner,org,null,"due.txt");
+        Located object=located(jsonCall("GET",path,owner,null,200));
+        String keep=file(owner,org,null,"keep.txt");
+        jsonCall("DELETE",path,owner,null,204);
+        jsonCall("DELETE",keep,owner,null,204);
+        jdbc.sql("UPDATE dms.documents SET purge_at=now()-interval '1 minute' WHERE id=:id AND organization_id=:org")
+                .param("org",orgId(org)).param("id",orgId(path)).update();
+        jsonCall("POST",org+"/trash/"+orgId(path)+"/restore",owner,null,404);
+        waitFor(()->!provider(object).exists(object.key()));
+        assertThat(jsonCall("GET",org+"/trash",owner,null,200).path("items").size()).isOne();
+        jsonCall("POST",org+"/trash/"+orgId(keep)+"/restore",owner,null,200);
+    }
+
+    @Test
+    void timedGrantsLimitDownloadsAndDelegationThroughInheritance() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var member=join(owner,org);
+        var peer=join(owner,org);
+        String folder=folder(owner,org,null,"Dates");
+        String doc=file(owner,org,folder,"report.txt");
+        String grant=org+"/folders/"+folder+"/permissions/USER/"+member.id();
+        String future=java.time.Instant.now().plusSeconds(3600).toString();
+        jsonCall("PUT",grant,owner,Map.of("permissions",List.of("READ"),"allowDownload",false,"expiresAt",future),204);
+        assertThat(jsonCall("GET",doc,member,null,200).path("allowDownload").asBoolean()).isFalse();
+        jsonCall("GET",doc+"/content",member,null,404);
+        jsonCall("GET",doc+"/versions/"+orgId(doc)+"/content",member,null,404);
+        String separate=doc+"/permissions/USER/"+member.id();
+        grant(owner,separate,204,"READ");
+        assertThat(send("GET",doc+"/content",member,null,null).statusCode()).isEqualTo(200);
+        jsonCall("DELETE",separate,owner,null,204);
+        jsonCall("GET",doc+"/content",member,null,404);
+        jsonCall("PUT",grant,owner,Map.of("permissions",List.of("SHARE"),"expiresAt",future),204);
+        grant(member,org+"/folders/"+folder+"/permissions/USER/"+peer.id(),204,"READ");
+        assertThat(send("GET",doc+"/content",peer,null,null).statusCode()).isEqualTo(200);
+        assertThat(jdbc.sql("SELECT count(*) FROM dms.resource_grants WHERE organization_id=:org AND delegated AND expires_at IS NOT NULL")
+                .param("org",orgId(org)).query(Integer.class).single()).isOne();
+        jdbc.sql("UPDATE dms.resource_grants SET expires_at=now()-interval '1 second' WHERE organization_id=:org")
+                .param("org",orgId(org)).update();
+        jsonCall("GET",doc,member,null,404);
+        jsonCall("GET",doc,peer,null,404);
+        jsonCall("PUT",grant,owner,Map.of("permissions",List.of("READ"),"expiresAt","2000-01-01T00:00:00Z"),400);
+    }
+
+    @Test
+    void linksRequireCurrentPolicyValidSecretAndPassword() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var peer=join(owner,org);
+        var outside=account();
+        var csrf = send("GET", "/api/v1/auth/csrf", null, null, null);
+        var anon = new Account(null,null,null,csrf.headers().firstValue("Set-Cookie").orElseThrow().split(";",2)[0],
+                json.readTree(csrf.body()).path("token").asString());
+        String doc=file(owner,org,null,"controlled.txt");
+        String links=doc+"/links";
+        String policy=org+"/sharing-policy";
+        String pass=UUID.randomUUID().toString();
+        String until=java.time.Instant.now().plusSeconds(3600).toString();
+        var config=Map.of("expiresAt",until,"external",true,"allowDownload",true,"password",pass);
+        var internal=jsonCall("POST",links,owner,Map.of("expiresAt",until,"allowDownload",false),201);
+        var memberKey=Map.of("token",internal.path("token").asString());
+        String inspect="/api/v1/shares/inspect", content="/api/v1/shares/content";
+        jsonCall("POST",inspect,null,memberKey,403);
+        jsonCall("POST",inspect,anon,memberKey,404);
+        jsonCall("POST",inspect,outside,memberKey,404);
+        jsonCall("POST",inspect,peer,memberKey,200);
+        jsonCall("POST",content,peer,memberKey,404);
+        jsonCall("GET",doc,peer,null,404);
+        jsonCall("PUT",policy,peer,Map.of("externalSharing",true),403);
+        jsonCall("PUT",doc+"/governance",owner,Map.of("classification","PUBLIC","tags",List.of()),200);
+        jsonCall("POST",inspect,peer,memberKey,404);
+        jsonCall("POST",links,owner,config,409);
+        jsonCall("PUT",policy,owner,Map.of("externalSharing",true),204);
+        jsonCall("POST",links,peer,config,404);
+        var issued=jsonCall("POST",links,owner,config,201);
+        String token=issued.path("token").asString();
+        var key=Map.of("token",token,"password",pass);
+        jsonCall("POST",inspect,anon,Map.of("token",token,"password","wrong"),404);
+        jsonCall("POST",content,anon,Map.of("token",token),404);
+        assertThat(jsonCall("POST",inspect,anon,key,200).toString()).contains("controlled.txt").doesNotContain("documentId","storage");
+        assertThat(send("POST",content,anon,json.writeValueAsBytes(key),"application/json").body()).isEqualTo("confidential".getBytes());
+        jsonCall("POST",inspect,outside,key,200);
+        var audit=jsonCall("GET",org+"/audit?action=DOCUMENT_LINK_OPENED",owner,null,200);
+        assertThat(audit.path("items").size()).isGreaterThanOrEqualTo(2);
+        assertThat(audit.toString().contains(outside.id()) || audit.toString().contains(token)).isFalse();
+        assertThat(jsonCall("GET",links,owner,null,200).toString().contains(token)).isFalse();
+        jsonCall("DELETE",links+"/"+issued.path("id").asString(),owner,null,204);
+        jsonCall("POST",content,anon,key,404);
+        var another=jsonCall("POST",links,owner,config,201);
+        var anotherKey=Map.of("token",another.path("token").asString(),"password",pass);
+        jsonCall("PUT",policy,owner,Map.of("externalSharing",false),204);
+        jsonCall("PUT",policy,owner,Map.of("externalSharing",true),204);
+        jsonCall("POST",inspect,anon,anotherKey,404);
+        var old=jsonCall("POST",links,owner,config,201);
+        upload(owner,doc+"/versions","next.txt","text/plain","next".getBytes(),201);
+        jsonCall("POST",content,anon,Map.of("token",old.path("token").asString(),"password",pass),404);
+        var expired=jsonCall("POST",links,owner,config,201);
+        jdbc.sql("UPDATE dms.share_links SET expires_at=now()-interval '1 second' WHERE document_id=:doc AND organization_id=:org")
+                .param("doc",orgId(doc)).param("org",orgId(org)).update();
+        jsonCall("POST",inspect,anon,Map.of("token",expired.path("token").asString(),"password",pass),404);
+    }
+
     private void forceCleanup(String org) {
         jdbc.sql("UPDATE dms.documents SET cleanup_after = CURRENT_TIMESTAMP WHERE organization_id = :org")
                 .param("org", orgId(org)).update();
