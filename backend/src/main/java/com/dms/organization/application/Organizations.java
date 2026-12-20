@@ -60,6 +60,17 @@ public class Organizations {
         store.event(organization, actor, event, subject);
     }
 
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public boolean displayPolicy(UUID org, UUID actor) {
+        // Do not hold a connection or a tenant lock while Redis is responding.
+        long revision = store.displayRevision(org, actor).orElseThrow(() -> new Rejected(HIDDEN));
+        boolean display = store.displayPolicy(org, actor, revision);
+        long current = store.displayRevision(org, actor).orElseThrow(() -> new Rejected(HIDDEN));
+        if (current == revision) return display;
+        return store.currentMemberPolicy(org, actor).orElseThrow(() -> new Rejected(HIDDEN));
+    }
+
+    // Security decisions always read PostgreSQL, even if the display cache is warm.
     public boolean externalSharing(UUID org, UUID actor) {
         authorize(org,actor,false);
         return store.externalSharing(org);
@@ -167,9 +178,9 @@ public class Organizations {
     }
 
     private Role authorize(UUID org, UUID actor, boolean write) {
-        // Avoid locking a tenant row for callers who have no visible membership.
-        memberRole(org, actor);
-        require(store.lock(org, write), HIDDEN);
+        // Check eligibility while locking, then re-read membership in a fresh
+        // READ COMMITTED statement in case it changed while waiting.
+        require(store.lockForMember(org,actor,write).isPresent(), HIDDEN);
         return memberRole(org, actor);
     }
 

@@ -110,7 +110,7 @@ Paths below are relative to `/api/v1/organizations/{org}/documents/{id}`. File c
 | GET /versions/{v}/content | Authorized attachment of that exact historical version. |
 | POST /versions | Owner, WRITE or legacy EDIT. Multipart `file`, required UUID `Idempotency-Key`. Returns `201` and the published version. Use a file of the document's existing detected type. |
 | GET /grants | Owner-only compatibility page of direct user grants with `userId, email, permission`. |
-| PUT /grants/{user} | Owner-only `{permission:"READ" or "EDIT"}`. Sets access for another active, enabled organization member. Returns `204`. |
+| PUT /grants/{user} | Owner-only `{permission:"READ" or "EDIT"}`. Sets access for another active, enabled organization member. Returns `204`. Returns `409` if an existing grant has an expiry or disallows download. Use the permissions endpoint to change those settings explicitly. |
 | DELETE /grants/{user} | Owner-only revocation. Returns `204`, including an already absent grant. |
 | DELETE (document path) | DELETE authorization archives the document and its entire history. Returns `204`. Subsequent reads and mutations return `404`. |
 
@@ -139,16 +139,30 @@ Workspace endpoints below are relative to `/api/v1/organizations/{org}`. Use bea
 
 | Method and path | Input and result |
 | --- | --- |
-| POST /documents/{id}/versions/{v}/restore | No body. Owner, WRITE or legacy EDIT. Returns 201 with the new version. The source must belong to this available document. Each accepted request creates a revision. Check history before retrying after a lost response. |
+| POST /documents/{id}/versions/{v}/restore | No body. Owner, WRITE or legacy EDIT. Returns 201 with the new version. The source must belong to this available document. Consumes upload budget. Returns 503 if the historical object cannot be read or fails size or SHA-256 verification, 404 on lost access, 409 on conflicting changes and 429 on throttling. Each accepted request creates a revision. Check history before retrying after a lost response. |
 | DELETE /documents/{id} | Existing DELETE right. Returns 204, hides all versions and ends direct and link sharing. |
 | GET /trash | Owner’s unexpired archives ordered by deletion time. Items include id, filename, archivedAt and purgeAt (null for legacy archives). |
-| POST /trash/{id}/restore | Owner only. Returns 200 with current metadata at the private root. No previous shares are reopened. |
-| DELETE /trash/{id} | Owner only. Require `X-Confirm-Purge` equal to the document UUID. Returns 202 when irreversible deletion is queued. Missing or mismatched confirmation returns 400. |
+| POST /trash/{id}/restore | Owner only. Returns 200 with current metadata at the private root. Send the original archivedAt string in X-Archived-At to reject a changed archive with 404. No previous shares are reopened. |
+| DELETE /trash/{id} | Owner only. Require `X-Confirm-Purge` equal to the document UUID. Returns 202 when irreversible deletion is queued. Missing or mismatched confirmation returns 400. Send X-Archived-At as for restore. For both actions, omitting this header retains the legacy behavior of acting on the current archive. |
 | GET /activity | Current visible documents only. Newest first. Each row contains id (event), documentId, filename (current name), action and occurredAt. No recipients, issuer or link IDs. |
-| PUT /{kind}/{id}/permissions/{type}/{subject} | Also accepts `expiresAt` (future, maximum ten years) and `allowDownload` (default true). Omit expiry to request an indefinite grant, subject to delegation limits. False is valid only with READ alone. Assignment pages return both fields. Metadata returns the effective allowDownload flag. |
+| PUT /{kind}/{id}/permissions/{type}/{subject} | Also accepts `expiresAt` (future, maximum ten years) and `allowDownload` (default true). Omit expiry to request an indefinite grant, subject to delegation limits. False is valid only with READ alone. Assignment pages return both fields. Delegation deadlines are compared at PostgreSQL timestamp precision. Preserve the original expiry when editing unrelated fields. Metadata returns the effective allowDownload flag. |
 | GET or PUT /sharing-policy | Read as a member. Only OWNER can PUT `{"externalSharing":true}` or false. GET returns the same shape, PUT returns 204. Disabling revokes every external link. |
-| POST /documents/{id}/links | Document owner. Send expiresAt within the next 30 days, optional external and allowDownload booleans (both default false) and optional password (12 characters minimum, 72 UTF-8 bytes maximum). Returns 201 with `{id,token}` once. Incompatible classification or policy returns 409. |
+| POST /documents/{id}/links | Document owner. Send expiresAt within the next 30 days, optional external and allowDownload booleans (both default false) and optional password (12 characters minimum, 72 UTF-8 bytes maximum). Returns 201 with `{id,token}` once. Include the document's exact modifiedAt value in optional expectedModifiedAt to detect a stale dialog. Incompatible classification, policy, a stale timestamp or a document change during issuance returns 409. |
 | GET /documents/{id}/links | Owner’s active links, paged. Fields are id, expiresAt, external, allowDownload and protectedByPassword. No retrievable secret. |
 | DELETE /documents/{id}/links/{linkId} | Document owner. Revoke by management ID. Returns 204. |
 
 Link readers POST JSON `{token,password?}` to `/api/v1/shares/inspect` for filename, contentType, sizeBytes and allowDownload, or `/api/v1/shares/content` for the authorized attachment. Present a valid member bearer for internal links. Anonymous readers must obtain the CSRF cookie and masked header token from `GET /api/v1/auth/csrf`. Missing CSRF protection returns 403. Missing or incorrect password, expired or revoked token, wrong membership and disabled downloads give a generic 404 for well-formed requests. Malformed inputs can return 400. Rate limits return 429. A link confers no workspace, history, search or ACL rights. See the [policy](security.md#sprint-6-sharing-and-recovery).
+
+## Sprint 7 operations
+
+Document, directory, link and sharing responses are unchanged. Aggregation is asynchronous. Upload always transfers and validates the full payload. No checksum probe, storage key, duplicate indicator, reference count, tenant revision or cache-hit header is available to application clients.
+
+Only an operator with a separate `X-Management-Token` may use these GET routes on the backend outside /api/v1. The server denies requests by default. Configure `DMS_MANAGEMENT_TOKEN` with a unique random secret of at least 32 characters for access. A user session or organization role supplies no operator authority. Unauthenticated requests receive 401 or 403.
+
+| Path | Response |
+| --- | --- |
+| /actuator/health | Aggregate status only. DOWN normally returns 503. Includes database, Redis and disk indicators when available. SMTP and remote bucket availability are outside this check. |
+| /actuator/metrics | JSON meter names |
+| /actuator/metrics/{name} | JSON measurements and available tags for a registered meter. Unregistered meters can return 404. |
+
+HTTP responses carry a generated `X-Request-Id`. Match it to the structured `requestId` in the backend completion log. Never send the management credential through the browser, in a URL or to an application API. Keep these paths on a private listener or network behind TLS and redact the header at every hop.

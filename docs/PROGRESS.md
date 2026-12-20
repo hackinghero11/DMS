@@ -1,5 +1,86 @@
 # Progress log
 
+## Sprint 7 independent review
+
+20 December 2026. Reviewed the current working tree, including the existing Sprint 6 review changes. See the [review report](sprint-7-review.md) for impact, affected methods, reproduction and fixes. No previous migration was edited. V12 enforces immutable physical and reservation metadata. Policy display checks membership and revision before and after Redis. Digest verification now runs outside its locking transactions. The k6 gate requires all planned measurements.
+
+| Command or check | Actual result |
+| --- | --- |
+| `docker compose -p folio-review7 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml up -d --wait postgres redis mailpit minio` | Isolated test infrastructure on loopback ports 26432, 27379, 21026/28026 and 29006. Synthetic accounts, temporary filesystem, private injected settings. |
+| `.\mvnw.cmd -ntp -B -Pintegration '-Dit.test=DocumentFlowIT#sprint7*' verify` from backend before fixes | Three regression tests reproduced the issues on V11. Two lock errors (55P03) and one unexpected successful size rewrite. SQL confirmed the changed size on two synthetic rows. Restored the fixture before upgrading. |
+| `.\mvnw.cmd -ntp -B -Pintegration '-Dit.test=DocumentFlowIT#sprint7*+persistedProvider*+displayCache*+unavailableRedis*+simultaneousIdentical*+failedCanonical*' verify` | All eight focused checks passed after V11 to V12 upgrade. |
+| `& .\backend\src\test\verify-governance-upgrade.ps1 -Project folio-review7` | Populated V5 through V12 rollback fixture passed. New checks reject shared checksum and original reservation key updates. |
+| `.\mvnw.cmd -ntp -B -Pintegration verify` | Final local run passed 50 integration tests including all 34 document, 11 authentication and 5 organization tests. Windows passed five unit tests, skipped one symlink test. |
+| `docker run --rm --network none --user 10001:10001` with read-only JUnit launcher and classpath mounts on eclipse-temurin:21-jre-noble | Both LocalStorageServiceTest cases passed including symlink protection. |
+| `npm.cmd --prefix frontend run build`, `npm.cmd --prefix frontend audit --audit-level=moderate` | TypeScript and Vite passed with existing third-party use-client warnings. Registry reported zero known vulnerabilities. No lint script is configured. |
+| Offline `grafana/k6:1.4.2 run --quiet --no-usage-report -` with one successful sample then a synthetic exception | Unmodified gate exited 0. Revised workload gate correctly exited 99. |
+| `.\mvnw.cmd -ntp -B -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` | S3 path style, MinIO bucket folio-review7-test, Redis database 1. All 34 methods reported passing. The blocked local adapter check runs only with LOCAL as default. The provider-routing test used both adapters. No AWS deployment was tested. |
+| `docker compose -p folio-review7 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml config --quiet` | Compose validation passed. Removed only the disposable review stack and its synthetic volumes. |
+| `docker compose -p folio-s7 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml build backend` then `up -d --no-build --wait postgres redis mailpit backend minio`, `.\performance\run.ps1` | Clean Flyway V1 through V12, Java 21 image and local volume. All 1,332 operations completed with zero errors. SQL and filesystem agreed on 52 references to two objects. See the [performance report](performance.md#review-verification-on-v12) for latency percentiles, resource samples and limits. |
+| `docker compose -p folio-s7 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml run -d --no-deps --name folio-s7-review-worker backend` then `.\performance\run.ps1` | Second synthetic organization and two active schedulers. 1,332 operations completed with zero errors, four files of 65,536 bytes, 104 references and 100 retired objects marked DELETED. SQL returned zero mismatches. These checks do not trace how workers divided the jobs. |
+| Local HTTP and ECS log checks | Random management credential received 401 for health, metrics and env. A generated request UUID and status matched the corresponding completion record. |
+| `npm.cmd --prefix frontend test` with DMS_TEST_WEB_PORT=15176, DMS_DEV_API_TARGET=http://127.0.0.1:18086 and DMS_TEST_MAILBOX=http://127.0.0.1:28026 | All six Chromium tests passed in 1.1 minutes. Five exercised the backend and the share navigation case used mocked responses. |
+| `git -c core.safecrlf=false diff --check` and Node Markdown validation | Whitespace, local link and heading targets and balanced fences passed. |
+
+**Decision.** Sprint 7 meets the development acceptance criteria after remediation and is ready for the next sprint. No critical issue was identified. One high, two medium and one low finding were addressed. No frontend or public API changes were required. The verification uses small synthetic workloads, two schedulers on one host and controlled adapter stalls. Large grant trees, multi-host failover, long-duration load, AWS and backup restoration remain unverified. Physical deletion and upload writes can still occupy database connections. Keep the [upgrade precautions](database.md#v12-payload-identity) in force.
+
+## Sprint 7 performance, storage and observability
+
+20 December 2026. Extended the existing Sprint 6 review tree. V10 introduces tenant and provider scoped physical references and cache revision invalidation. V11 avoids unnecessary ACL recursion on document-only calls. The document list pages authorized candidates before version hydration where possible. Current downloads combine grant and payload selection. Read-only display caching is isolated from authorization. Maintenance covers expiry, safe retirement and checksum-verified consolidation. Actuator, ECS completion logs and bounded-tag meters provide operational visibility. The [performance report](performance.md) lists the fixture, configuration, commands, observations and limits.
+
+All accounts and files were synthetic in the isolated folio-s7 Compose project. PostgreSQL used loopback 26432, Redis 27379, Mailpit 21026/28026, MinIO 29006 and the Java 21 service 18086. The Windows build used Java 26 targeting 21. Database, Redis, signing and MinIO credentials came from private runtime settings. Host integration tests used a separate temporary filesystem root. No frontend behavior changes in this sprint.
+
+| Verification | Result |
+| --- | --- |
+| `& .\backend\src\test\verify-governance-upgrade.ps1 -Project folio-s7` | Populated V5 through V11 rollback test passed including physical backfill, visibility and history protections. Existing V9 test database upgraded through V11. |
+| `.\mvnw.cmd -ntp -B -Pintegration verify` from backend | First full pass had 45 integration tests. Adding Redis outage coverage exposed duplicate Redis YAML timeout properties during an intermediate run. Removed the redundant entries. Final run passed 46 integration tests (30 document, 11 authentication, 5 organization). Five unit tests passed and Windows skipped one symlink test. |
+| `docker run --rm --network none --user 10001:10001` with read-only classpath mounts, eclipse-temurin:21-jre-noble and the temporary JUnit Platform launcher in backend/target | Both LocalStorageServiceTest checks passed including the symlink case. |
+| `.\mvnw.cmd -ntp -B -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` | All 30 final document tests passed on path-style MinIO with Redis database 1. The earlier set of 29 also passed. An aggregate SQL cross-check over the two test providers found zero mismatched physical reference counts. |
+| `npm.cmd --prefix frontend run build` | TypeScript and Vite passed with third-party use-client directive warnings. |
+| `docker compose -p folio-s7 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml build backend` | Java 21 image built with the verified JAR. |
+| `.\performance\run.ps1` on fresh single-instance stacks | All three measured runs completed 1,332 requests each with zero errors. The original V9 run gave 355.59 requests/s. Replaying that image immediately before V11 gave 209.13 versus 235.49 requests/s. Several p99 values rose. V11 applied 11 migrations on a fresh database. EXPLAIN ANALYZE showed both folder scans skipped. Local retained files fell from 52 to 2 on repetitive inputs. |
+| `docker compose -p folio-s7 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml run -d --no-deps --name folio-s7-worker backend`, then `.\performance\run.ps1` again | Two schedulers online, new tenant with the same bytes. Zero errors. Four physical files, 104 references, 100 deleted tombstones, no count mismatch and a successful post-consolidation download. |
+| Local HTTP probes and filtered `docker logs folio-s7-backend-1 --tail 50` | With management disabled and a random credential, health, metrics and env returned 401. Verified response request ID and status matched the ECS completion record. Enabled operator access tested in DocumentFlowIT. |
+| `npm.cmd --prefix frontend test` with DMS_TEST_WEB_PORT=15176, DMS_TEST_MAILBOX=http://127.0.0.1:28026 and DMS_DEV_API_TARGET=http://127.0.0.1:18086 | Six Chromium workflows passed in 1.4 minutes including the mocked share-navigation case. |
+| `git -c core.safecrlf=false diff --check` and local Node Markdown validation | Whitespace, local link targets and Markdown fences passed. |
+
+The new integration cases exercise simultaneous independent uploads, cross-tenant separation, version restore and purge accounting, preservation of healthy bytes on failed canonical verification, display invalidation, membership revocation, simulated Redis failure, protected health and metrics, and expired-link credential cleanup. Existing authorization and lifecycle cases continue on both providers. The measurements cover a small synthetic workload, with no AWS deployment, production sizing or disaster recovery claims.
+
+## Sprint 6 review
+
+Reviewed `4a38f7e` on 19 December 2026. The [review report](sprint-6-review.md) records causes, consequences, fixes, regression coverage and remaining risks. No existing Flyway file was changed.
+
+Used disposable Docker Compose project `folio-review6` with the same loopback ports and Java toolchain as the Sprint 6 run below. Credentials were injected at runtime. All users, links and documents were synthetic. Maven commands ran from `backend`. Frontend and Docker commands ran from the repository root.
+
+### Reproduction
+
+- `./mvnw.cmd -B -ntp -Pintegration '-Dit.test=DocumentFlowIT#review*' verify` initially failed all four new checks. Restore accepted damaged bytes and link issuance accepted a concurrent replacement (both 201). Legacy grant PUT erased a restriction (204). The runtime UPDATE privilege was present. After changes, the five focused checks including lost write authority and restore throttling passed on the V8 to V9 upgrade.
+- `./mvnw.cmd -B -ntp '-Dtest=DocumentStreamTest' test` initially missed a revocation during the first provider read. `./mvnw.cmd -B -ntp -Pintegration '-Dtest=JwtAccessTokensTest' '-Dit.test=DocumentFlowIT#reviewOldTrash*' verify` initially observed 202 for an obsolete purge confirmation. Both passed in the full rerun.
+- `npm.cmd --prefix frontend test -- share-navigation.spec.ts` initially showed the first file after switching fragments. The same Chromium test passed after reader isolation and fragment cleanup.
+- `./mvnw.cmd -B -ntp -Pintegration '-Dit.test=DocumentFlowIT#timedGrants*' verify` reproduced a later precision issue after the first full runs. Repeating an identical timed grant left the peer with 404 instead of 200. The SQL now compares timestamps at stored precision. The editor preserves unchanged fractional seconds.
+
+### Verification
+
+| Command | Result |
+| --- | --- |
+| `docker compose -p folio-review6 -f compose.yaml -f compose.minio.yaml up -d --wait postgres redis mailpit minio` | Healthy. Recreated only the isolated stack for clean replay. Flyway applied V1 through V9. |
+| `& .\backend\src\test\verify-governance-upgrade.ps1 -Project folio-review6` | Populated V5 through V9 rollback fixture passed, including preserved IDs and protections for version history and audit events. |
+| `.\mvnw.cmd -B -ntp -Pintegration verify` | Both full runs passed, including the final rerun after the expiry fix. All 41 integration tests passed (25 document, 11 authentication, 5 organization). Five unit tests passed on Windows, one skipped. |
+| Java 21 Linux JUnit Platform launcher for `LocalStorageServiceTest` with `docker run --rm --network none --user 10001:10001` and read-only classpath mounts | Both tests passed, including the Windows-skipped symlink case. Used the local temporary test launcher under backend/target. |
+| `npm.cmd --prefix frontend run build` and `npm.cmd --prefix frontend audit --audit-level=moderate` | TypeScript and Vite passed with dependency directive warnings. npm reported zero known vulnerabilities. No lint script is configured. |
+| `.\mvnw.cmd -B -ntp -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` | All 25 tests passed with S3 path-style addressing, isolated MinIO bucket folio-review6-test and Redis DB 1. |
+| `.\mvnw.cmd -B -ntp undefined` | All four affected tests passed on MinIO after the expiry fix, including renewal, real deadline change and concurrent revocation. |
+| `docker compose -p folio-review6 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml up -d --build backend` | Java 21 container built, started and answered the CSRF endpoint with local storage and Mailpit. |
+| `npm.cmd --prefix frontend test` and `npm.cmd --prefix frontend test -- auth.spec.ts:5 --repeat-each=3` | First run passed five of six. The second tab showed Session unavailable after the test injected a single CSRF rejection. The three isolated repeats passed without code changes. |
+| `npm.cmd --prefix frontend test` final rerun | All six Chromium workflows passed in 1.4 minutes. Five used the Java 21 service and one mocked share navigation. |
+| `git -c core.safecrlf=false diff --check` and local Node checks | Whitespace check passed. Verified 141 internal links and Markdown fences. A common secret-format scan of 121 tracked and new text files found no matches. |
+
+### Readiness and remaining limitations
+
+Sprint 6 meets its acceptance criteria in the tested development configurations and is ready for the next sprint after the four High and four Medium fixes. The first two-tab browser failure remains unexplained. A refresh denial was recorded near the failure. The repeats gave no reliable reproduction, so session and CSRF controls were left intact. Monitor this workflow in CI. Upgrade custom API clients to send archive and document timestamps. Private storage, privileged database access, backups, delayed cleanup and previously delivered bytes remain operational boundaries. No production load test, AWS deployment, live antivirus, external SMTP test or penetration test was performed.
+
+Checked nine successful Flyway version records. Removed the isolated containers, network and three Docker volumes with `docker compose -p folio-review6 -f compose.yaml -f compose.backend.yaml -f compose.minio.yaml down --volumes`. The normal installation was left unchanged.
+
 ## Sprint 6 · Lifecycle, recovery and secure sharing · 19 December 2026
 
 Extended the existing scoped, immutable version and storage flows. A restore adds a fresh version ID and number referring to the selected immutable payload. Owner-only recycle bin recovery always returns to private root. Confirmed purge and retention expiry queue the entire history through provider-specific cleanup. The default for new deletions is 30 days. Existing archives have no automatic deadline.

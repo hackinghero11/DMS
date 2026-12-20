@@ -60,6 +60,11 @@ test('creates, invites, switches, and administers organization members and hiera
     await page.getByRole('button',{name:'Share',exact:true}).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button',{name:invitee}).click();
+    // Simulate a grant originally saved by an API client with sub-second precision.
+    const expiry = new Date(Date.now()+3600000).toISOString().slice(0,19)+'.123456Z';
+    await page.route('**/permissions/USER/*', route => route.continue({
+      postData: JSON.stringify({...route.request().postDataJSON(),expiresAt:expiry})
+    }), {times:1});
     await dialog.getByRole('button',{name:'Save permissions'}).click();
     await expect(page.getByText(invitee+' · READ')).toBeVisible();
     await other.getByRole('link',{name:'My files'}).click();
@@ -72,7 +77,9 @@ test('creates, invites, switches, and administers organization members and hiera
     await expect(other.getByRole('button',{name:'Upload version'})).toHaveCount(0);
     await dialog.getByRole('button',{name:'Edit permissions'}).click();
     await dialog.getByLabel('Rename and add content').check();
+    const updated=page.waitForRequest(r=>r.method()==='PUT' && r.url().includes('/permissions/USER/'));
     await dialog.getByRole('button',{name:'Save permissions'}).click();
+    expect((await updated).postDataJSON().expiresAt).toBe(expiry);
     await expect(dialog.getByText(invitee+' · READ, WRITE')).toBeVisible();
     await other.reload();
     await other.getByRole('button',{name:'Actions for minutes.txt'}).click();

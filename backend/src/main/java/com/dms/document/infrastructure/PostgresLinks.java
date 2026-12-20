@@ -80,6 +80,6 @@ class PostgresLinks implements Store {
     }
 
     public Optional<FileLocation> location(Target target) {
-        return current(target,"b.organization_id,b.id,b.storage_provider,b.storage_key").query(FileLocation.class).optional();
+        return current(target,"b.organization_id,b.id,b.storage_provider,b.content_key AS storage_key").query(FileLocation.class).optional();
     }
 }

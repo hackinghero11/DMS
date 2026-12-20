@@ -117,15 +117,17 @@ export function authorizedRequest<T>(path: string, method = 'GET', body?: object
   });
 }
 
-export function purgeFile(path:string,id:string) {
-  return withAccess(credential=>request(path,{method:'DELETE',headers:{
-    Authorization: 'Bearer '+credential.accessToken,'X-Confirm-Purge':id
-  }}));
+export function changeArchive(path:string,item:{id:string;archivedAt:string},permanent:boolean) {
+  return withAccess(credential => {
+    const headers = new Headers({Authorization:'Bearer '+credential.accessToken,'X-Archived-At':item.archivedAt});
+    if (permanent) headers.set('X-Confirm-Purge',item.id);
+    return request(path+'/'+item.id+(permanent?'':'/restore'),{method:permanent?'DELETE':'POST',headers});
+  });
 }
 
-export function presentLink(signedIn:boolean,download:boolean,body:{token:string;password:string}) {
+export function presentLink(signedIn:boolean,download:boolean,body:{token:string;password:string},signal:AbortSignal) {
   const path='/api/v1/shares/'+(download?'content':'inspect');
-  const send=(headers:Record<string,string>)=>request(path,{method:'POST',body:JSON.stringify(body),
+  const send=(headers:Record<string,string>)=>request(path,{method:'POST',signal,body:JSON.stringify(body),
     headers:{...headers,'Content-Type':'application/json'}});
   if(signedIn) return withAccess(credential=>send({Authorization:'Bearer '+credential.accessToken}));
   return cookieOperation(async()=>send({'X-CSRF-TOKEN':await csrfHeader()}));

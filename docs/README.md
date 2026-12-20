@@ -1,6 +1,6 @@
 # Secure Enterprise Document Management System
 
-Sprint 6 introduces [document recovery and controlled sharing](api-contracts.md#sprint-6-lifecycle-and-sharing). Sprint 5 adds owner-controlled document governance, advanced search and a scoped audit dashboard. Sprint 4 adds immutable versions, document and folder ACLs, group sharing, archival, SMTP verification and password recovery to the Folio workspace. Use the [repository README](../README.md) for local setup and the [progress log](PROGRESS.md) for verification results.
+Sprint 7 covers [performance, operations and physical storage](performance.md). Sprint 6 introduces [document recovery and controlled sharing](api-contracts.md#sprint-6-lifecycle-and-sharing). Sprint 5 adds owner-controlled document governance, advanced search and a scoped audit dashboard. Sprint 4 adds immutable versions, document and folder ACLs, group sharing, archival, SMTP verification and password recovery to the Folio workspace. Use the [repository README](../README.md) for local setup and the [progress log](PROGRESS.md) for verification results.
 
 | Document | Contents |
 | --- | --- |
@@ -18,6 +18,9 @@ Sprint 6 introduces [document recovery and controlled sharing](api-contracts.md#
 | [Threat model](threat-model.md) | Authorization matrix, reviewed cases and mitigations |
 | [Administrative recovery](recovery-policy.md) | Lost ownership, reactivation and exception policy |
 | [Known limitations](limitations.md) | Remaining data, availability and release risks |
+| [Sprint 6 review](sprint-6-review.md) | Reproduced findings, fixes, tests and remaining limits |
+| [Sprint 7 review](sprint-7-review.md) | Reproduced findings, fixes and release decision |
+| [Performance](performance.md) | Sprint 7 workload, query analysis, metrics and operational limits |
 | [Progress](PROGRESS.md) | Work completed, verification results, and open decisions |
 
 For repository-wide implementation and verification rules, see [AGENTS.md](../AGENTS.md).

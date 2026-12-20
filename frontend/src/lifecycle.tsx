@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Activity, Link2, Trash2 } from 'lucide-react';
-import { authorizedRequest, purgeFile, presentLink, RequestError } from './auth-api';
+import { authorizedRequest, changeArchive, presentLink, RequestError } from './auth-api';
 import { Modal, useWorkspace } from './workspace';
 
 type Page<T> = {items: T[]; nextOffset: number|null};
@@ -50,10 +50,9 @@ export function Lifecycle({trash=false}:{trash?:boolean}) {
   async function change(item:Entry, permanent:boolean) {
     setBusy(true); setError('');
     try {
-      if(permanent) await purgeFile(path+'/'+item.id,item.id);
-      else await authorizedRequest(path+'/'+item.id+'/restore','POST');
+      await changeArchive(path,item,permanent);
       notify(permanent?'Permanent deletion queued.':'Restored privately to My files.');
-    } catch { setError('This item may have expired or your access changed.'); }
+    } catch { setError('This archive may have changed, expired or become unavailable. Check the refreshed list.'); }
     finally { setBusy(false);setConfirm(undefined);first();refresh(n=>n+1); }
   }
   return <main className="lifecycle">
@@ -102,7 +101,7 @@ export function SharingPolicy({path}:{path:string}) {
   </details>;
 }
 
-export function LinkManager({path,base,isPublic}:{path:string;base:string;isPublic:boolean}) {
+export function LinkManager({path,base,isPublic,modifiedAt}:{path:string;base:string;isPublic:boolean;modifiedAt?:string}) {
   const [revision,refresh]=useState(0);
   const [external,setExternal]=useState(false);
   const [created,setCreated]=useState('');
@@ -119,6 +118,7 @@ export function LinkManager({path,base,isPublic}:{path:string;base:string;isPubl
       if(form) {
         const data=new FormData(form);
         const result=await authorizedRequest<Issued>(url,'POST',{
+          expectedModifiedAt:modifiedAt,
           expiresAt:new Date(Date.now()+Number(data.get('hours'))*3600000).toISOString(),
           external:data.has('external'),allowDownload:data.has('download'),password:data.get('password')||null
         });
@@ -126,7 +126,10 @@ export function LinkManager({path,base,isPublic}:{path:string;base:string;isPubl
         setCreated(location.origin+'/share#'+result.token);
       } else await authorizedRequest(url+'/'+id,'DELETE');
       refresh(n=>n+1);first();
-    } catch {setError('Check the password length, sharing policy and your access.');}
+    } catch(e) {
+      setError(e instanceof RequestError && e.status===409 ? 'File or policy changed. Refresh and check the current version before sharing.' :
+        'Check the password length, sharing policy and your access.');
+    }
     finally {setBusy(false);}
   }
   return <details className="link-options">
@@ -157,19 +160,37 @@ export function LinkManager({path,base,isPublic}:{path:string;base:string;isPubl
 }
 
 export function SharedLink({signedIn}:{signedIn:boolean}) {
-  const [token]=useState(()=>window.location.hash.slice(1));
-  useEffect(()=>{window.history.replaceState(window.history.state,'','/share');},[]);
+  const [link,setLink] = useState(() => ({token:window.location.hash.slice(1), revision:0}));
+  useLayoutEffect(() => {
+    const clearFragment = () => window.history.replaceState(window.history.state,'','/share');
+    const replaceLink = () => {
+      const token = window.location.hash.slice(1);
+      clearFragment();
+      setLink(previous => ({token,revision:previous.revision+1}));
+    };
+    clearFragment();
+    window.addEventListener('hashchange',replaceLink);
+    return () => window.removeEventListener('hashchange',replaceLink);
+  },[]);
+  return <LinkReader key={link.revision} signedIn={signedIn} token={link.token}/>;
+}
+
+function LinkReader({token,signedIn}:{token:string;signedIn:boolean}) {
+  const [reader] = useState(() => new AbortController());
+  useLayoutEffect(() => () => reader.abort(),[reader]);
   const [info,setInfo]=useState<Info>();
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   async function open(form:HTMLFormElement) {
     setBusy(true);setError('');
     try {
-      const response=await presentLink(signedIn,!!info,{token,password:String(new FormData(form).get('password')||'')});
+      const response=await presentLink(signedIn,!!info,{token,password:String(new FormData(form).get('password')||'')},reader.signal);
       if(!info) setInfo(await response.json());
       else {
         const a=document.createElement('a');
-        a.href=URL.createObjectURL(await response.blob());
+        const file=await response.blob();
+        if (reader.signal.aborted) return;
+        a.href=URL.createObjectURL(file);
         a.download=info.filename;a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),10000);
       }

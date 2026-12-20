@@ -56,7 +56,40 @@ BEGIN
   END;
   IF NOT blocked THEN RAISE EXCEPTION 'delete trigger missing'; END IF;
 END $$;
-SELECT 'Populated V5 through V8 and append-only checks passed';
+DO $$
+BEGIN
+  BEGIN
+    UPDATE dms.document_versions SET created_at=created_at WHERE false;
+    RAISE EXCEPTION 'version history update allowed';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'Version history is append only' THEN RAISE; END IF;
+  END;
+END $$;
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM dms.stored_content WHERE refs=1 AND state='PENDING')<>2 OR
+     EXISTS(SELECT 1 FROM dms.documents WHERE content_key IS DISTINCT FROM storage_key)
+    THEN RAISE EXCEPTION 'physical content backfill failed'; END IF;
+  IF (SELECT count(*) FROM dms.visible_documents((SELECT id FROM dms.organizations),
+      (SELECT user_id FROM dms.organization_memberships WHERE role='OWNER')))<>1
+    THEN RAISE EXCEPTION 'owner visibility changed'; END IF;
+END $$;
+DO $$
+BEGIN
+    BEGIN
+        UPDATE dms.stored_content SET sha256=repeat('b',64);
+        RAISE EXCEPTION 'physical checksum update allowed';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM <> 'Payload identity is immutable' THEN RAISE; END IF;
+    END;
+    BEGIN
+        UPDATE dms.documents SET storage_key=gen_random_uuid();
+        RAISE EXCEPTION 'reservation key update allowed';
+    EXCEPTION WHEN check_violation THEN
+        IF SQLERRM <> 'Payload identity is immutable' THEN RAISE; END IF;
+    END;
+END $$;
+SELECT 'Populated V5 through V12 and append-only checks passed';
 ROLLBACK;
 '@
 $script = @(
@@ -68,6 +101,10 @@ $script = @(
     "INSERT INTO dms.documents(organization_id,owner_id,id,filename,original_filename,storage_provider,storage_key,content_type,size_bytes,sha256,status)
      SELECT organization_id,owner_id,gen_random_uuid(),filename,original_filename,storage_provider,gen_random_uuid(),content_type,size_bytes,sha256,'ARCHIVED' FROM dms.documents;"
     (Get-Content "$migrations/V8__*" -Raw)
+    (Get-Content "$migrations/V9__*" -Raw)
+    (Get-Content "$migrations/V10__*" -Raw)
+    (Get-Content "$migrations/V11__*" -Raw)
+    (Get-Content "$migrations/V12__*" -Raw)
     $check
 ) -join "`n"
 $script | docker compose -p $Project exec -T postgres sh -ec 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'

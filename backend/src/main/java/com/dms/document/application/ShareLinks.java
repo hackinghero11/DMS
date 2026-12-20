@@ -79,13 +79,18 @@ public class ShareLinks {
         organizations.recordEvent(scope.organization(),scope.actor(),"DOCUMENT_LINK_REVOKED",doc);
     }
 
-    public Issued create(Scope scope, UUID doc, OffsetDateTime expiresAt, boolean external, boolean download, String password) {
+    public Issued create(Scope scope, UUID doc, OffsetDateTime expiresAt, boolean external, boolean download,
+                         String password, OffsetDateTime expectedModifiedAt) {
         if (password!=null && (password.isBlank() || password.length()<12 || password.getBytes(StandardCharsets.UTF_8).length>72))
             throw new Rejected(INVALID);
-        transactions.execute(tx->owner(scope,doc,false));
+        Item requested = transactions.execute(tx->owner(scope,doc,false));
+        if (expectedModifiedAt != null && !requested.modifiedAt().isEqual(expectedModifiedAt)) throw new Rejected(CONFLICT);
         String hash = password==null ? null : passwords.encode(password);
         return transactions.execute(tx->{
             Item item = owner(scope,doc,true);
+            // A revision or policy change during password hashing precedes the insert,
+            // so the database invalidation triggers cannot revoke this pending link.
+            if (!item.equals(requested)) throw new Rejected(CONFLICT);
             var now = OffsetDateTime.now(clock);
             if (!expiresAt.isAfter(now) || expiresAt.isAfter(now.plusDays(30))) throw new Rejected(INVALID);
             if (item.classification().privateRoot() || external && (item.classification()!=Classification.PUBLIC

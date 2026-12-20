@@ -1,6 +1,7 @@
 package com.dms.document;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -23,6 +24,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import com.dms.document.application.StorageService;
 import com.dms.document.application.StorageSettings;
@@ -45,20 +48,29 @@ import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "server.address=127.0.0.1", "spring.servlet.multipart.max-file-size=2MB",
-        "dms.storage.max-upload-size=2MB", "dms.storage.cleanup-interval=PT0.3S"
+        "dms.storage.max-upload-size=2MB", "dms.storage.cleanup-interval=PT0.3S", "dms.storage.maintenance-interval=PT0.25S"
 })
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class DocumentFlowIT {
     private final HttpClient client = HttpClient.newHttpClient();
 
+    private static final String MANAGEMENT = UUID.randomUUID().toString();
+
+    @org.springframework.test.context.DynamicPropertySource
+    static void management(org.springframework.test.context.DynamicPropertyRegistry properties) {
+        properties.add("DMS_MANAGEMENT_TOKEN", () -> MANAGEMENT);
+    }
+
+    @Autowired io.micrometer.core.instrument.MeterRegistry meters;
     @LocalServerPort int port;
     @Autowired ObjectMapper json;
     @Autowired JdbcClient jdbc;
-    @Autowired StringRedisTemplate redis;
-    @Autowired StorageSettings settings;
+    @MockitoSpyBean StringRedisTemplate redis;
+    @MockitoSpyBean StorageSettings settings;
     @Autowired ObjectProvider<S3Client> s3;
     @Autowired List<StorageService> providers;
     @MockitoSpyBean LocalStorageService local;
+    @MockitoSpyBean org.springframework.security.crypto.password.PasswordEncoder passwords;
     @MockitoSpyBean com.dms.document.application.UploadScanner scanner;
 
     @BeforeAll
@@ -230,28 +242,19 @@ class DocumentFlowIT {
         String org = organization(owner);
         String path = org + "/documents";
         byte[] bytes = "provider routing".getBytes(StandardCharsets.UTF_8);
+        var current = settings.defaultProvider();
+        var alternate = providers.stream().filter(provider -> provider.provider() != current).findFirst();
+        // Write using the other provider and switch back, without editing persisted metadata.
+        if (alternate.isPresent()) doReturn(alternate.get().provider()).when(settings).defaultProvider();
         var file = upload(owner, path, "routing.txt", "text/plain", bytes, 201);
+        doReturn(current).when(settings).defaultProvider();
         var old = located(file);
-        var alternate = providers.stream().filter(provider -> provider.provider() != old.provider()).findFirst();
-        if (alternate.isEmpty()) {
-            assertThat(provider(old).exists(old.key())).isTrue();
-            return;
-        }
-        Path staging = Files.createTempFile("dms-routing-test-", ".txt");
-        try {
-            Files.write(staging, bytes);
-            alternate.get().store(old.key(), staging, "text/plain");
-            provider(old).delete(old.key());
-            jdbc.sql("UPDATE dms.documents SET storage_provider = :provider WHERE organization_id = :org AND id = :id")
-                    .param("provider", alternate.get().provider().name()).param("org", orgId(org))
-                    .param("id", UUID.fromString(file.path("id").asString())).update();
-        } finally {
-            Files.deleteIfExists(staging);
-        }
+        assertThat(provider(old).exists(old.key())).isTrue();
+        if (alternate.isPresent()) assertThat(old.provider()).isNotEqualTo(current);
         String item = path + "/" + file.path("id").asString();
         assertThat(send("GET", item + "/content", owner, null, null).body()).isEqualTo(bytes);
         jsonCall("DELETE", item, owner, null, 204);
-        assertThat(alternate.get().exists(old.key())).isTrue();
+        assertThat(provider(old).exists(old.key())).isTrue();
     }
 
     @Test
@@ -689,10 +692,364 @@ class DocumentFlowIT {
                 .param("org",orgId(org)).query(Integer.class).single()==2);
     }
 
+    @Test
+    void reviewOldTrashConfirmationCannotPurgeNewArchive() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        String doc=file(owner,org,null,"first.txt");
+        String trash=org+"/trash/"+orgId(doc);
+        jsonCall("DELETE",doc,owner,null,204);
+        String first=jsonCall("GET",org+"/trash",owner,null,200).path("items").get(0).path("archivedAt").asString();
+        jsonCall("POST",trash+"/restore",owner,null,200);
+        upload(owner,doc+"/versions","next.txt","text/plain","new".getBytes(),201);
+        jsonCall("DELETE",doc,owner,null,204);
+        String second=jsonCall("GET",org+"/trash",owner,null,200).path("items").get(0).path("archivedAt").asString();
+        assertThat(second).isNotEqualTo(first);
+        var stale=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+trash+"/restore"))
+                .header("Authorization","Bearer "+owner.access()).header("X-Archived-At",first)
+                .POST(HttpRequest.BodyPublishers.noBody()).build();
+        assertThat(client.send(stale,HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(404);
+        assertThat(purge(owner,trash,first)).isEqualTo(404);
+        assertThat(purge(owner,trash,second)).isEqualTo(202);
+    }
+
     private int purge(Account actor, String path) throws Exception {
+        return purge(actor,path,null);
+    }
+
+    private int purge(Account actor, String path, String archivedAt) throws Exception {
         var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path))
                 .header("Authorization","Bearer "+actor.access()).header("X-Confirm-Purge",orgId(path).toString()).DELETE();
+        if (archivedAt != null) request.header("X-Archived-At",archivedAt);
         return client.send(request.build(),HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    @Test
+    void reviewRestoreRejectsDamagedOrMissingHistory() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        String doc=file(owner,org,null,"history.txt");
+        var original=jsonCall("GET",doc,owner,null,200);
+        var object=located(original);
+        String versions=doc+"/versions";
+        String restore=versions+"/"+orgId(doc)+"/restore";
+        upload(owner,versions,"good.txt","text/plain","good".getBytes(),201);
+        var link=jsonCall("POST",doc+"/links",owner,Map.of("expiresAt",java.time.Instant.now().plusSeconds(600).toString()),201);
+
+        // Simulate bit rot at the storage boundary without changing the recorded checksum.
+        provider(object).delete(object.key());
+        var damaged=Files.createTempFile("review-", ".txt");
+        try {
+            Files.write(damaged,new byte[original.path("sizeBytes").asInt()]);
+            provider(object).store(object.key(),damaged,"text/plain");
+            jsonCall("POST",restore,owner,null,503);
+        } finally {
+            Files.deleteIfExists(damaged);
+            provider(object).delete(object.key());
+        }
+        jsonCall("POST",restore,owner,null,503);
+        assertThat(jsonCall("GET",versions,owner,null,200).path("items").size()).isEqualTo(2);
+        assertThat(send("GET",doc+"/content",owner,null,null).body()).isEqualTo("good".getBytes());
+        jsonCall("POST","/api/v1/shares/inspect",owner,Map.of("token",link.path("token").asString()),200);
+        assertThat(jsonCall("GET",org+"/activity",owner,null,200).toString()).doesNotContain("DOCUMENT_VERSION_RESTORED");
+    }
+
+    @Test
+    void reviewRestoreChecksBudgetAndReauthorizesBeforePublication() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var writer=join(owner,org);
+        String doc=file(owner,org,null,"before.txt");
+        String restore=doc+"/versions/"+orgId(doc)+"/restore";
+        String rights=doc+"/permissions/USER/"+writer.id();
+        grant(owner,rights,204,"WRITE");
+        redis.opsForValue().set("dms:auth:upload:"+owner.id(),"60",Duration.ofMinutes(1));
+        jsonCall("POST",restore,owner,null,429);
+        if (settings.defaultProvider() == StorageService.Provider.LOCAL) {
+            var object=located(jsonCall("GET",doc,owner,null,200));
+            doAnswer(call -> {
+                jsonCall("DELETE",rights,owner,null,204);
+                return call.callRealMethod();
+            }).when(local).open(object.key());
+        } else {
+            jsonCall("DELETE",rights,owner,null,204);
+        }
+        jsonCall("POST",restore,writer,null,404);
+        assertThat(jsonCall("GET",doc+"/versions",owner,null,200).path("items").size()).isOne();
+    }
+
+    @Test
+    void reviewLegacyGrantCannotEraseRestrictions() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var reader=join(owner,org);
+        String doc=file(owner,org,null,"policy.txt");
+        String modern=doc+"/permissions/USER/"+reader.id();
+        String legacy=doc+"/grants/"+reader.id();
+        jsonCall("PUT",modern,owner,Map.of("permissions",List.of("READ"),"allowDownload",false),204);
+        jsonCall("PUT",legacy,owner,Map.of("permission","READ"),409);
+        jsonCall("GET",doc+"/content",reader,null,404);
+        jsonCall("DELETE",legacy,owner,null,204);
+        String future=java.time.Instant.now().plusSeconds(3600).toString();
+        jsonCall("PUT",modern,owner,Map.of("permissions",List.of("READ"),"expiresAt",future),204);
+        jsonCall("PUT",legacy,owner,Map.of("permission","EDIT"),409);
+        assertThat(jsonCall("GET",doc+"/permissions",owner,null,200).path("items").get(0).path("expiresAt").isTextual()).isTrue();
+        jsonCall("DELETE",legacy,owner,null,204);
+        jsonCall("PUT",legacy,owner,Map.of("permission","READ"),204);
+    }
+
+    @Test
+    void reviewNoLinkToConcurrentReplacement() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        String doc=file(owner,org,null,"initial.txt");
+        String initial=jsonCall("GET",doc,owner,null,200).path("modifiedAt").asString();
+        String password=UUID.randomUUID().toString();
+        doAnswer(call -> {
+            upload(owner,doc+"/versions","other.txt","text/plain","replacement".getBytes(),201);
+            return call.callRealMethod();
+        }).when(passwords).encode(password);
+        jsonCall("POST",doc+"/links",owner,Map.of("password",password,"allowDownload",true,
+                "expiresAt",java.time.Instant.now().plusSeconds(600).toString()),409);
+        assertThat(jsonCall("GET",doc+"/versions",owner,null,200).path("items").size()).isEqualTo(2);
+        jsonCall("POST",doc+"/links",owner,Map.of("expectedModifiedAt",initial,
+                "expiresAt",java.time.Instant.now().plusSeconds(600).toString()),409);
+        assertThat(jsonCall("GET",doc+"/links",owner,null,200).path("items").size()).isZero();
+    }
+
+    @Test
+    void reviewRuntimeCannotRewriteHistory() {
+        assertThat(jdbc.sql("SELECT has_table_privilege(current_user,'dms.document_versions','UPDATE')")
+                .query(Boolean.class).single()).isFalse();
+    }
+
+    @Test
+    void sprint7PhysicalIdentityCannotRewriteTwoPublishedPayloads() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var a=jsonCall("GET",file(owner,org,null,"one.txt"),owner,null,200);
+        var b=jsonCall("GET",file(owner,org,null,"two.txt"),owner,null,200);
+        waitFor(()->located(a).equals(located(b)));
+        var common=located(a);
+        assertThatThrownBy(()->jdbc.sql("""
+                UPDATE dms.stored_content SET size_bytes=size_bytes+1
+                WHERE organization_id=:org AND object_key=:key
+                """).param("org",orgId(org)).param("key",common.key()).update())
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThat(jdbc.sql("SELECT count(*) FROM dms.documents WHERE organization_id=:org AND size_bytes=12")
+                .param("org",orgId(org)).query(Integer.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void sprint7RedisWaitDoesNotBlockMembershipRevocation() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var peer=join(owner,org);
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        doAnswer(call->{
+            entered.countDown();
+            if (!release.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("Timed out waiting for test");
+            return call.callRealMethod();
+        }).when(redis).opsForValue();
+        try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var read=pool.submit(()->send("GET",org+"/sharing-policy",peer,null,null));
+            try {
+                assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();
+                jdbc.sql("SELECT id FROM dms.organizations WHERE id=:org FOR UPDATE NOWAIT")
+                        .param("org",orgId(org)).query(UUID.class).single();
+                jsonCall("DELETE",org+"/members/"+peer.id(),owner,null,204);
+            } finally {
+                release.countDown();
+            }
+            assertThat(read.get().statusCode()).isEqualTo(404);
+        }
+    }
+
+    @Test
+    void sprint7PolicyChangedDuringCacheHitUsesFreshValue() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        String policy=org+"/sharing-policy";
+        assertThat(jsonCall("GET",policy,owner,null,200).path("externalSharing").asBoolean()).isFalse();
+        doAnswer(call->{
+            jsonCall("PUT",policy,owner,Map.of("externalSharing",true),204);
+            return call.callRealMethod();
+        }).doCallRealMethod().when(redis).opsForValue();
+        assertThat(jsonCall("GET",policy,owner,null,200).path("externalSharing").asBoolean()).isTrue();
+    }
+
+    @Test
+    void sprint7StorageReadDoesNotLockPendingPurge() throws Exception {
+        if (settings.defaultProvider()!=StorageService.Provider.LOCAL) return;
+        var owner=account();
+        String org=organization(owner);
+        String source=file(owner,org,null,"canonical.txt");
+        var first=located(jsonCall("GET",source,owner,null,200));
+        waitFor(()->jdbc.sql("SELECT state FROM dms.stored_content WHERE organization_id=:org AND object_key=:key")
+                .param("org",orgId(org)).param("key",first.key()).query(String.class).single().equals("CANONICAL"));
+        var entered=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
+        doAnswer(call->{
+            entered.countDown();
+            if (!release.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("Timed out waiting for test");
+            return call.callRealMethod();
+        }).when(local).open(first.key());
+        String pending=file(owner,org,null,"duplicate.txt");
+        var other=located(jsonCall("GET",pending,owner,null,200));
+        try {
+            assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();
+            jdbc.sql("SELECT id FROM dms.documents WHERE organization_id=:org AND id=:id FOR UPDATE NOWAIT")
+                    .param("org",orgId(org)).param("id",orgId(pending)).query(UUID.class).single();
+            jdbc.sql("SELECT object_key FROM dms.stored_content WHERE organization_id=:org FOR UPDATE NOWAIT")
+                    .param("org",orgId(org)).query(UUID.class).list();
+            jsonCall("DELETE",pending,owner,null,204);
+            assertThat(purge(owner,org+"/trash/"+orgId(pending))).isEqualTo(202);
+        } finally {
+            release.countDown();
+        }
+        waitFor(()->!local.exists(other.key()));
+        assertThat(refs(org,first)).isOne();
+        assertThat(send("GET",source+"/content",owner,null,null).body()).isEqualTo("confidential".getBytes());
+    }
+
+    @Test
+    void simultaneousIdenticalUploadsShareOnlyPhysicalContentWithinTenant() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var peer=join(owner,org);
+        String a,b;
+        try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var first=pool.submit(()->file(owner,org,null,"first.txt"));
+            var second=pool.submit(()->file(peer,org,null,"second.txt"));
+            a=first.get();
+            b=second.get();
+        }
+        jsonCall("GET",a,peer,null,404);
+        jsonCall("GET",b,owner,null,404);
+        var initial=jsonCall("GET",a,owner,null,200);
+        var other=jsonCall("GET",b,peer,null,200);
+        assertThat(initial.toString()).doesNotContain("contentKey","refs","duplicate","storage");
+        assertThat(initial.path("id").asString()).isNotEqualTo(other.path("id").asString());
+        waitFor(()->located(initial).equals(located(other)));
+        var common=located(other);
+        var separate=file(owner,organization(owner),null,"third.txt");
+        assertThat(located(jsonCall("GET",separate,owner,null,200))).isNotEqualTo(common);
+        var next=upload(peer,b+"/versions","revision.txt","text/plain","confidential".getBytes(),201);
+        jsonCall("POST",b+"/versions/"+orgId(b)+"/restore",peer,null,201);
+        waitFor(()->refs(org,common)==3);
+        jsonCall("DELETE",a,owner,null,204);
+        assertThat(purge(owner,org+"/trash/"+orgId(a))).isEqualTo(202);
+        waitFor(()->refs(org,common)==2);
+        assertThat(provider(common).exists(common.key())).isTrue();
+        assertThat(send("GET",b+"/content",peer,null,null).body()).isEqualTo("confidential".getBytes());
+        assertThat(send("GET",b+"/versions/"+next.path("id").asString()+"/content",peer,null,null).body())
+                .isEqualTo("confidential".getBytes());
+        jsonCall("DELETE",b,peer,null,204);
+        assertThat(purge(peer,org+"/trash/"+orgId(b))).isEqualTo(202);
+        waitFor(()->refs(org,common)==0 && !provider(common).exists(common.key()));
+        assertThat(send("GET",separate+"/content",owner,null,null).body()).isEqualTo("confidential".getBytes());
+    }
+
+    private long refs(String org, Located object) {
+        return jdbc.sql("SELECT refs FROM dms.stored_content WHERE organization_id=:org AND object_key=:key")
+                .param("org",orgId(org)).param("key",object.key()).query(Long.class).single();
+    }
+
+    @Test
+    void failedCanonicalVerificationKeepsIndependentHealthyBytes() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var first=located(jsonCall("GET",file(owner,org,null,"first.txt"),owner,null,200));
+        waitFor(()->jdbc.sql("SELECT state FROM dms.stored_content WHERE organization_id=:org AND object_key=:key")
+                .param("org",orgId(org)).param("key",first.key()).query(String.class).single().equals("CANONICAL"));
+        provider(first).delete(first.key());
+        var retries=meters.counter("folio.jobs.retry","job","compact");
+        double before=retries.count();
+        var second=file(owner,org,null,"second.txt");
+        waitFor(()->retries.count()>before);
+        waitFor(()->jdbc.sql("SELECT count(*) FROM dms.stored_content WHERE organization_id=:org AND state='PENDING' AND due_at>now()")
+                .param("org",orgId(org)).query(Integer.class).single()==1);
+        assertThat(send("GET",second+"/content",owner,null,null).body()).isEqualTo("confidential".getBytes());
+        assertThat(refs(org,first)).isOne();
+        // The independent, healthy copy must become canonical after the damaged
+        // reference is purged and the retry deadline arrives.
+        var original=jdbc.sql("SELECT id FROM dms.documents WHERE organization_id=:org AND content_key=:key")
+                .param("org",orgId(org)).param("key",first.key()).query(UUID.class).single();
+        jsonCall("DELETE",org+"/documents/"+original,owner,null,204);
+        assertThat(purge(owner,org+"/trash/"+original)).isEqualTo(202);
+        waitFor(()->refs(org,first)==0);
+        jdbc.sql("UPDATE dms.stored_content SET due_at=now() WHERE organization_id=:org AND state='PENDING'")
+                .param("org",orgId(org)).update();
+        waitFor(()->jdbc.sql("SELECT count(*) FROM dms.stored_content WHERE organization_id=:org AND state='CANONICAL'")
+                .param("org",orgId(org)).query(Integer.class).single()==1);
+        assertThat(send("GET",second+"/content",owner,null,null).body()).isEqualTo("confidential".getBytes());
+    }
+
+    @Test
+    void displayCacheInvalidatedOnTenantMutationsAndNeverGrantsAccess() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var peer=join(owner,org);
+        String policy=org+"/sharing-policy";
+        var hits=meters.counter("folio.cache.requests","result","hit");
+        var misses=meters.counter("folio.cache.requests","result","miss");
+        double before=hits.count();
+        jsonCall("GET",policy,owner,null,200);
+        jsonCall("GET",policy,owner,null,200);
+        assertThat(hits.count()).isEqualTo(before+1);
+        double start=misses.count();
+        var doc=file(owner,org,null,"private.txt");
+        jsonCall("GET",policy,owner,null,200);
+        grant(owner,doc+"/permissions/USER/"+peer.id(),204,"READ");
+        jsonCall("GET",policy,owner,null,200);
+        jsonCall("PUT",doc+"/governance",owner,Map.of("classification","PUBLIC","tags",List.of()),200);
+        jsonCall("GET",policy,owner,null,200);
+        jsonCall("PUT",doc+"/name",owner,Map.of("name","new.txt"),200);
+        jsonCall("GET",policy,owner,null,200);
+        jsonCall("DELETE",doc,owner,null,204);
+        jsonCall("GET",policy,owner,null,200);
+        jsonCall("GET",policy,peer,null,200);
+        jsonCall("DELETE",org+"/members/"+peer.id(),owner,null,204);
+        jsonCall("GET",policy,peer,null,404);
+        jsonCall("GET",policy,owner,null,200);
+        assertThat(misses.count()).isEqualTo(start+7);
+        jsonCall("PUT",policy,owner,Map.of("externalSharing",true),204);
+        assertThat(jsonCall("GET",policy,owner,null,200).path("externalSharing").asBoolean()).isTrue();
+        assertThat(jsonCall("GET",organization(owner)+"/sharing-policy",owner,null,200)
+                .path("externalSharing").asBoolean()).isFalse();
+    }
+
+    @Test
+    void unavailableRedisFallsBackForDisplayOnlyAndBlocksTransfers() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var outsider=account();
+        var doc=file(owner,org,null,"private.txt");
+        var policy=org+"/sharing-policy";
+        jsonCall("PUT",policy,owner,Map.of("externalSharing",true),204);
+        var failure=new org.springframework.dao.DataAccessResourceFailureException("simulated outage");
+        doThrow(failure).when(redis).opsForValue();
+        assertThat(jsonCall("GET",policy,owner,null,200).path("externalSharing").asBoolean()).isTrue();
+        jsonCall("GET",policy,outsider,null,404);
+        doThrow(failure).when(redis).execute(any(org.springframework.data.redis.core.script.RedisScript.class),
+                any(List.class),any(Object[].class));
+        jsonCall("GET",doc+"/content",owner,null,503);
+    }
+
+    @Test
+    void actuatorRequiresSeparateOperatorCredential() throws Exception {
+        var user=account();
+        for (String path : List.of("/actuator/health","/actuator/metrics")) {
+            assertThat(send("GET",path,null,null,null).statusCode()).isIn(401,403);
+            assertThat(send("GET",path,user,null,null).statusCode()).isIn(401,403);
+            var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path))
+                    .header("X-Management-Token",MANAGEMENT).GET().build();
+            var response=client.send(request,HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.body()).doesNotContain("password","storage_key","accessToken");
+            if (path.endsWith("health")) assertThat(response.body()).contains("UP").doesNotContain("components");
+        }
     }
 
     @Test
@@ -701,7 +1058,8 @@ class DocumentFlowIT {
         String org=organization(owner);
         String path=file(owner,org,null,"due.txt");
         Located object=located(jsonCall("GET",path,owner,null,200));
-        String keep=file(owner,org,null,"keep.txt");
+        String keep=org+"/documents/"+upload(owner,org+"/documents","keep.txt","text/plain",
+                "different".getBytes(),201).path("id").asString();
         jsonCall("DELETE",path,owner,null,204);
         jsonCall("DELETE",keep,owner,null,204);
         jdbc.sql("UPDATE dms.documents SET purge_at=now()-interval '1 minute' WHERE id=:id AND organization_id=:org")
@@ -721,7 +1079,7 @@ class DocumentFlowIT {
         String folder=folder(owner,org,null,"Dates");
         String doc=file(owner,org,folder,"report.txt");
         String grant=org+"/folders/"+folder+"/permissions/USER/"+member.id();
-        String future=java.time.Instant.now().plusSeconds(3600).toString();
+        String future=java.time.Instant.now().plusSeconds(3600).with(java.time.temporal.ChronoField.NANO_OF_SECOND,123456789).toString();
         jsonCall("PUT",grant,owner,Map.of("permissions",List.of("READ"),"allowDownload",false,"expiresAt",future),204);
         assertThat(jsonCall("GET",doc,member,null,200).path("allowDownload").asBoolean()).isFalse();
         jsonCall("GET",doc+"/content",member,null,404);
@@ -734,8 +1092,16 @@ class DocumentFlowIT {
         jsonCall("PUT",grant,owner,Map.of("permissions",List.of("SHARE"),"expiresAt",future),204);
         grant(member,org+"/folders/"+folder+"/permissions/USER/"+peer.id(),204,"READ");
         assertThat(send("GET",doc+"/content",peer,null,null).statusCode()).isEqualTo(200);
+        // Repeating the same PUT must not revoke delegated access due to timestamp rounding.
+        jsonCall("PUT",grant,owner,Map.of("permissions",List.of("SHARE"),"expiresAt",future),204);
+        jsonCall("GET",doc,peer,null,200);
         assertThat(jdbc.sql("SELECT count(*) FROM dms.resource_grants WHERE organization_id=:org AND delegated AND expires_at IS NOT NULL")
                 .param("org",orgId(org)).query(Integer.class).single()).isOne();
+        String shorter=java.time.Instant.now().plusSeconds(900).toString();
+        jsonCall("PUT",grant,owner,Map.of("permissions",List.of("SHARE"),"expiresAt",shorter),204);
+        jsonCall("GET",doc,peer,null,404);
+        grant(member,org+"/folders/"+folder+"/permissions/USER/"+peer.id(),204,"READ");
+        jsonCall("GET",doc,peer,null,200);
         jdbc.sql("UPDATE dms.resource_grants SET expires_at=now()-interval '1 second' WHERE organization_id=:org")
                 .param("org",orgId(org)).update();
         jsonCall("GET",doc,member,null,404);
@@ -799,6 +1165,11 @@ class DocumentFlowIT {
         jdbc.sql("UPDATE dms.share_links SET expires_at=now()-interval '1 second' WHERE document_id=:doc AND organization_id=:org")
                 .param("doc",orgId(doc)).param("org",orgId(org)).update();
         jsonCall("POST",inspect,anon,Map.of("token",expired.path("token").asString(),"password",pass),404);
+        waitFor(()->jdbc.sql("""
+                SELECT revoked_at IS NOT NULL AND password_hash IS NULL FROM dms.share_links
+                WHERE organization_id=:org AND id=:id
+                """).param("org",orgId(org)).param("id",UUID.fromString(expired.path("id").asString()))
+                .query(Boolean.class).single());
     }
 
     private void forceCleanup(String org) {
@@ -816,7 +1187,7 @@ class DocumentFlowIT {
     }
 
     private Located located(JsonNode file) {
-        return jdbc.sql("SELECT storage_provider AS provider, storage_key AS key FROM dms.documents WHERE id = :id")
+        return jdbc.sql("SELECT storage_provider AS provider, content_key AS key FROM dms.documents WHERE id = :id")
                 .param("id", UUID.fromString(file.path("id").asString())).query(Located.class).single();
     }
 

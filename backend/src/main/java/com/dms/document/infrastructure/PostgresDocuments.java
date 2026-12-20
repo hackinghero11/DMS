@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.dms.document.application.DocumentModels;
 import com.dms.document.application.DocumentModels.*;
 import com.dms.document.application.DocumentStore;
 import org.springframework.dao.DuplicateKeyException;
@@ -141,9 +142,11 @@ class PostgresDocuments implements DocumentStore {
     }
 
     @Override
-    public Optional<FileLocation> availableFile(Scope scope, UUID id) {
-        return visible("SELECT " + LOCATION + " FROM @visible AND id=:id", scope)
-                .param("id", id).query(FileLocation.class).optional();
+    public Optional<DocumentModels.DownloadSource> downloadSource(Scope scope, UUID id) {
+        return scoped("""
+                SELECT filename,content_type,size_bytes,organization_id,id,storage_provider,storage_key
+                FROM dms.visible_documents(:org,:actor) WHERE id=:id AND (rights & 64)=0
+                """,scope).param("id",id).query(DocumentModels.DownloadSource.class).optional();
     }
 
     @Override
@@ -182,6 +185,33 @@ class PostgresDocuments implements DocumentStore {
             case OLDEST -> "created_at, id";
             case SIZE -> "size_bytes DESC, id";
         };
+        // Only size sorting or a MIME filter requires payload data before paging.
+        // Keep hidden rows out of both OFFSET and the lookahead.
+        if (sort != Sort.SIZE && filters.fileType() == null) {
+            String sql = """
+                WITH page AS MATERIALIZED (
+                  SELECT * FROM (
+                    SELECT d.id,a.visible_parent AS folder_id,d.filename,d.original_filename,
+                      d.created_at,d.modified_at,d.status,d.owner_id=:actor AS owned,a.rights,
+                      d.classification,d.tags,u.email AS owner_email
+                    FROM dms.scoped_access(:org,:actor,true) a
+                    JOIN dms.documents d ON d.organization_id=:org AND d.id=a.resource_id
+                    JOIN dms.users u ON u.id=d.owner_id
+                  ) catalog WHERE (NOT :shared OR NOT owned) AND @criteria
+                  ORDER BY @order LIMIT :limit OFFSET :offset
+                )
+                SELECT page.*,array_to_string(page.tags,',') AS tag_text,
+                       payload.content_type,payload.size_bytes,payload.sha256
+                FROM page JOIN LATERAL (
+                  SELECT b.content_type,b.size_bytes,b.sha256 FROM dms.document_versions v
+                  JOIN dms.documents b ON b.organization_id=v.organization_id AND b.id=v.object_id
+                  WHERE v.organization_id=:org AND v.document_id=page.id
+                  ORDER BY v.version_number DESC LIMIT 1
+                ) payload ON true ORDER BY @order
+                """.replace("@order", order).replace("@criteria",criteria);
+            return scoped(sql,scope).param("shared",shared).param("limit",limit)
+                    .param("offset",offset).params(args).query(Item.class).list();
+        }
         var query = visible("SELECT " + ITEM + " FROM @visible AND (NOT :shared OR NOT owned) AND "
                 + criteria + " ORDER BY " + order + " LIMIT :limit OFFSET :offset", scope)
                 .param("shared",shared).param("limit", limit).param("offset", offset);
@@ -298,21 +328,23 @@ class PostgresDocuments implements DocumentStore {
                 """,scope).param("limit",limit).param("offset",offset).query(Activity.class).list();
     }
 
-    public boolean recover(Scope scope, UUID id) {
+    public boolean recover(Scope scope, UUID id, OffsetDateTime archivedAt) {
         int updated=owned("""
                 UPDATE dms.documents SET status='AVAILABLE',folder_id=NULL,modified_at=now(),archived_at=NULL,purge_at=NULL
                 WHERE @owned AND id=:id AND status='ARCHIVED' AND (purge_at IS NULL OR purge_at>clock_timestamp())
-                """,scope).param("id",id).update();
+                  AND archived_at=coalesce(CAST(:expected AS timestamptz),archived_at)
+                """,scope).param("id",id).param("expected",archivedAt).update();
         if (updated==1) clearGrants(scope,id); // includes archives from before V8
         return updated==1;
     }
 
-    public boolean purge(Scope scope, UUID id, boolean expired) {
+    public boolean purge(Scope scope, UUID id, boolean expired, OffsetDateTime archivedAt) {
         int updated=owned("""
                 UPDATE dms.documents SET status='DELETING',cleanup_after=now(),modified_at=now(),
                     filename='[deleted]',original_filename='[deleted]',tags='{}',folder_id=NULL
                 WHERE @owned AND id=:id AND status='ARCHIVED' AND (NOT :expired OR purge_at<=now())
-                """,scope).param("id",id).param("expired",expired).update();
+                  AND archived_at=coalesce(CAST(:expected AS timestamptz),archived_at)
+                """,scope).param("id",id).param("expected",archivedAt).param("expired",expired).update();
         if (updated!=1) return false;
         clearGrants(scope,id);
         scoped("""
@@ -338,7 +370,7 @@ class PostgresDocuments implements DocumentStore {
                 """).query(Due.class).optional();
         if (due.isEmpty()) return false;
         var row=due.get();
-        if (!purge(new Scope(row.organizationId(),row.ownerId()),row.id(),true)) return false;
+        if (!purge(new Scope(row.organizationId(),row.ownerId()),row.id(),true,null)) return false;
         jdbc.sql("""
                 INSERT INTO dms.organization_events(id,organization_id,subject_id,action,request_id)
                 VALUES(gen_random_uuid(),:org,:doc,'DOCUMENT_RETENTION_EXPIRED',gen_random_uuid())
@@ -411,7 +443,7 @@ class PostgresDocuments implements DocumentStore {
 
     @Override
     public Optional<FileLocation> versionFile(Scope scope, UUID document, UUID version) {
-        return versionQuery("SELECT b.organization_id,b.id,b.storage_provider,b.storage_key " + VERSION_ROWS
+        return versionQuery("SELECT b.organization_id,b.id,b.storage_provider,b.content_key AS storage_key " + VERSION_ROWS
                 + " AND v.version_id=:version",scope,document).param("version",version).query(FileLocation.class).optional();
     }
 
@@ -428,7 +460,7 @@ class PostgresDocuments implements DocumentStore {
 
     @Override
     public void setGrant(Scope scope, Resource kind, UUID id, Subject type, UUID subject, int rights, boolean owner,
-                         OffsetDateTime expiresAt, boolean download) {
+                         boolean legacy, OffsetDateTime expiresAt, boolean download) {
         if (!owner && rights>0) {
             // A delegate can only pass on access while their direct authority lasts.
             var ceiling = assignments("""
@@ -440,14 +472,20 @@ class PostgresDocuments implements DocumentStore {
             if (ceiling.until()!=null && (expiresAt==null || expiresAt.isAfter(ceiling.until()))) expiresAt=ceiling.until();
         }
         var current = assignments("""
-                SELECT rights, issuer_id, delegated, expires_at FROM dms.resource_grants
+                SELECT rights, issuer_id, delegated, expires_at, allow_download,
+                       expires_at IS DISTINCT FROM CAST(:expiry AS timestamptz) AS expiry_changed
+                FROM dms.resource_grants
                 WHERE organization_id=:org AND @resource=:id AND subject_type=:type AND subject_id=:subject AND rights>0
                 """, scope,kind,id).param("type",type.name()).param("subject",subject)
-                .query(Existing.class).optional();
+                .param("expiry",expiresAt).query(Existing.class).optional();
         if (current.isPresent()) {
             var grant = current.get();
+            // The compatibility body has no fields to express either restriction.
+            if (legacy && rights != 0 && (grant.expiresAt() != null || !grant.allowDownload())) {
+                throw new Rejected(Failure.CONFLICT);
+            }
             if (!owner && (!grant.delegated() || !grant.issuerId().equals(scope.actor()))) throw new Rejected(Failure.HIDDEN);
-            if (owner && type == Subject.USER && (grant.rights()!=rights || !java.util.Objects.equals(grant.expiresAt(),expiresAt))) {
+            if (owner && type == Subject.USER && (grant.rights()!=rights || grant.expiryChanged())) {
                 // Invalidate dependent shares atomically when their authority changes.
                 assignments("""
                         UPDATE dms.resource_grants SET rights=0
@@ -488,7 +526,8 @@ class PostgresDocuments implements DocumentStore {
     }
 
     private record Ceiling(OffsetDateTime until) { }
-    private record Existing(int rights, UUID issuerId, boolean delegated, OffsetDateTime expiresAt) { }
+    private record Existing(int rights, UUID issuerId, boolean delegated, OffsetDateTime expiresAt,
+                            boolean allowDownload, boolean expiryChanged) { }
 
     @Override
     public List<Grant> grants(Scope scope, Resource kind, UUID id, boolean owner, boolean legacy, int limit, int offset) {

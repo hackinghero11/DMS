@@ -38,7 +38,8 @@ class AuditFilter extends OncePerRequestFilter implements WebMvcConfigurer {
                     UUID actor = session.account().id();
                     request.setAttribute("folio.actor", actor);
                     String route = String.valueOf(request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE));
-                    if (request.getMethod().equals("POST") && (route.endsWith("/documents") || route.endsWith("/versions"))) {
+                    if (request.getMethod().equals("POST") && (route.endsWith("/documents") || route.endsWith("/versions")
+                            || route.endsWith("/versions/{version}/restore"))) {
                         limiter.checkTransfer(actor, true);
                     } else if (route.endsWith("/content")) limiter.checkTransfer(actor, false);
                 }
@@ -65,7 +66,14 @@ class AuditFilter extends OncePerRequestFilter implements WebMvcConfigurer {
                     logger.error("Denial audit unavailable for request " + Correlation.id());
                 }
             }
-        } finally { Correlation.end(); }
+        } finally {
+            try {
+                org.slf4j.LoggerFactory.getLogger(AuditFilter.class).atInfo()
+                        .addKeyValue("requestId",Correlation.id())
+                        .addKeyValue("status",response.getStatus())
+                        .log("HTTP request completed");
+            } finally { Correlation.end(); }
+        }
     }
 
     // Record only a fixed category. Never log a guessed identifier, raw path or request payload.

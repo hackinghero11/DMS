@@ -49,7 +49,7 @@ class OrganizationController {
 
     @GetMapping("/{org}/sharing-policy")
     SharingPolicy policy(@AuthenticationPrincipal ActiveSession session, @PathVariable UUID org) {
-        return new SharingPolicy(organizations.externalSharing(org,session.account().id()));
+        return new SharingPolicy(organizations.displayPolicy(org,session.account().id()));
     }
 
     @PutMapping("/{org}/sharing-policy")

@@ -233,15 +233,28 @@ public class Documents {
         event(scope, "DOCUMENT_ARCHIVED", id);
     }
 
-    @Transactional
     public Version restoreVersion(Scope scope, UUID id, UUID source) {
-        authorize(scope,true);
-        writable(scope,id);
-        findVersion(scope,id,source);
-        UUID version = UUID.randomUUID();
-        store.restoreVersion(scope,id,source,version);
-        event(scope,"DOCUMENT_VERSION_RESTORED",id);
-        return findVersion(scope,id,version);
+        var candidate = transactions.execute(tx -> restoreCandidate(scope, id, source, false));
+        // Historical objects may be missing or damaged. Never hold a tenant lock
+        // or a database connection while reading from the storage provider.
+        storage.verify(candidate.location(), candidate.version());
+        return transactions.execute(tx -> {
+            if (!candidate.equals(restoreCandidate(scope, id, source, true))) throw new Rejected(CONFLICT);
+            UUID version = UUID.randomUUID();
+            store.restoreVersion(scope,id,source,version);
+            event(scope,"DOCUMENT_VERSION_RESTORED",id);
+            return findVersion(scope,id,version);
+        });
+    }
+
+    private record RestoreCandidate(Item current, Version version, FileLocation location) { }
+
+    private RestoreCandidate restoreCandidate(Scope scope, UUID id, UUID source, boolean write) {
+        authorize(scope, write);
+        var current = writable(scope, id);
+        var version = findVersion(scope, id, source);
+        var location = store.versionFile(scope,id,source).orElseThrow(() -> new Rejected(HIDDEN));
+        return new RestoreCandidate(current, version, location);
     }
 
     @Transactional
@@ -257,17 +270,17 @@ public class Documents {
     }
 
     @Transactional
-    public Item recover(Scope scope, UUID id) {
+    public Item recover(Scope scope, UUID id, OffsetDateTime archivedAt) {
         authorize(scope,true);
-        if (!store.recover(scope,id)) throw new Rejected(HIDDEN);
+        if (!store.recover(scope,id,archivedAt)) throw new Rejected(HIDDEN);
         event(scope,"DOCUMENT_RECOVERED",id);
         return item(scope,id);
     }
 
     @Transactional
-    public void purge(Scope scope, UUID id) {
+    public void purge(Scope scope, UUID id, OffsetDateTime archivedAt) {
         authorize(scope,true);
-        if (!store.purge(scope,id,false)) throw new Rejected(HIDDEN);
+        if (!store.purge(scope,id,false,archivedAt)) throw new Rejected(HIDDEN);
         event(scope,"DOCUMENT_PURGE_QUEUED",id);
     }
 
@@ -362,7 +375,7 @@ public class Documents {
         }
         if (expiresAt != null && (!expiresAt.isAfter(now()) || expiresAt.isAfter(now().plusYears(10)))) throw new Rejected(INVALID);
         if (!download && rights != Permission.READ.bit) throw new Rejected(INVALID);
-        store.setGrant(scope,kind,id,type,subject,rights,owner,expiresAt,download);
+        store.setGrant(scope,kind,id,type,subject,rights,owner,legacy,expiresAt,download);
         String target = kind == Resource.documents ? "DOCUMENT" : "FOLDER";
         event(scope,target + (rights == 0 ? "_GRANT_REVOKED" : "_GRANT_SET"),id);
     }
@@ -382,10 +395,9 @@ public class Documents {
     public Download download(Scope scope, UUID id, UUID version) {
         var request = transactions.execute(tx -> {
             authorize(scope, false);
-            var current = item(scope, id);
-            if (!current.allowDownload()) throw new Rejected(HIDDEN);
+            var current = store.downloadSource(scope,id).orElseThrow(() -> new Rejected(HIDDEN));
             event(scope, "DOWNLOAD_AUTHORIZED", id);
-            if (version == null) return new DownloadRequest(current.filename(), current.contentType(), current.sizeBytes(), available(scope,id));
+            if (version == null) return new DownloadRequest(current.filename(), current.contentType(), current.sizeBytes(), current.location());
             var selected = findVersion(scope,id,version);
             var location = store.versionFile(scope,id,version).orElseThrow(() -> new Rejected(HIDDEN));
             return new DownloadRequest(selected.filename(),selected.contentType(),selected.sizeBytes(),location);
@@ -397,10 +409,6 @@ public class Documents {
     public void checkDownload(Scope scope, UUID id) {
         authorize(scope, false);
         if (!item(scope,id).allowDownload()) throw new Rejected(HIDDEN);
-    }
-
-    private FileLocation available(Scope scope, UUID id) {
-        return store.availableFile(scope, id).orElseThrow(() -> new Rejected(HIDDEN));
     }
 
     private Item item(Scope scope, UUID id) {

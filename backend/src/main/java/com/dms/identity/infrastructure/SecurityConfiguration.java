@@ -51,7 +51,8 @@ class SecurityConfiguration {
 
     @Bean
     SecurityFilterChain securityFilterChain(HttpSecurity http, Sessions sessions, AuthCookies cookies,
-                                           ObjectMapper json, @Value("${springdoc.api-docs.enabled}") boolean docsEnabled) {
+                                           ObjectMapper json, @Value("${springdoc.api-docs.enabled}") boolean docsEnabled,
+                                           @Value("${DMS_MANAGEMENT_TOKEN:}") String operatorToken) {
         AuthenticationEntryPoint entryPoint = (request, response, failure) -> {
             if (failure instanceof AuthenticationServiceException) {
                 writeProblem(response, json, HttpStatus.SERVICE_UNAVAILABLE);
@@ -68,6 +69,14 @@ class SecurityConfiguration {
         var bearer = new DefaultBearerTokenResolver();
 
         http.authorizeHttpRequests(routes -> {
+                    routes.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/metrics", "/actuator/metrics/**")
+                            .access((authentication, context) -> {
+                                String supplied = context.getRequest().getHeader("X-Management-Token");
+                                boolean allowed = operatorToken.length() >= 32 && !operatorToken.isBlank() && supplied != null
+                                        && java.security.MessageDigest.isEqual(operatorToken.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                                                supplied.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                return new org.springframework.security.authorization.AuthorizationDecision(allowed);
+                            });
                     routes.requestMatchers(HttpMethod.POST, "/api/v1/shares/inspect", "/api/v1/shares/content").permitAll();
                     routes.requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll();
                     routes.requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login",

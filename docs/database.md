@@ -75,3 +75,38 @@ The V8 migration backfills `document_versions.version_id` from the original obje
 `documents.archived_at` and `purge_at` support indexed owner queries and due work. New deletions capture the configured deadline. Legacy archives have no automatic purge. A conditional update resolves concurrent recoveries and purges. Workers lock due rows using SKIP LOCKED. Purge clears filenames, tags, folder associations and link password hashes and queues all payloads, including those submitted by other users. Delivery failures keep retryable cleanup state. Tombstones retain technical references, size, checksum, classification, version relationships, timestamps and audit evidence. This is application deletion with physical provider cleanup, without claims about forensic erasure or backup expiry.
 
 `resource_grants` gains expires_at and allow_download. The revised SQL function aggregates download access across all valid sources, propagates it with folder data permissions and uses internal mask bit 64 on the output only for metadata-only access. Existing bit values and API permission names are preserved. `organizations.external_sharing` defaults false. `share_links` stores unique digests, timestamps, policy flags and optional password hashes with composite references to the document and issuer. Triggers prevent stale links from surviving revision, classification, name, state or membership changes. Stop older application instances before applying V8. Validate a populated upgrade using `backend/src/test/verify-governance-upgrade.ps1` only against a disposable Compose database.
+
+## V9 version history protection
+
+The runtime role received UPDATE on new tables through the bootstrap default privileges. V9 revokes UPDATE on `dms.document_versions` from public and non-owner grantees and adds a statement trigger rejecting UPDATE, DELETE and TRUNCATE. Restores still insert new rows. Purging changes the referenced object rows in `dms.documents` and schedules storage cleanup. V9 leaves version identifiers and historical associations unchanged.
+
+Apply through Flyway with the migration role. Check custom role provisioning for conflicting grants. The guard does not prevent a privileged operator from changing the schema or storage, or a compromised writer from inserting false rows. Preserve paired backups. The rollback-only upgrade fixture also tests the trigger as the migration role.
+
+## V10 and V11 physical content and authorized reads
+
+```mermaid
+erDiagram
+    ORGANIZATIONS ||--o{ DOCUMENTS : scopes
+    ORGANIZATIONS ||--o{ STORED_CONTENT : isolates
+    DOCUMENTS ||--|{ DOCUMENT_VERSIONS : publishes
+    DOCUMENT_VERSIONS }o--|| DOCUMENTS : references_payload_row
+    DOCUMENTS }o--o| STORED_CONTENT : content_key
+    STORED_CONTENT {
+        uuid organization_id PK
+        string provider PK
+        uuid object_key PK
+        string sha256
+        bigint size_bytes
+        bigint refs
+        string state
+        timestamp due_at
+    }
+```
+
+V10 preserves the unique documents.storage_key reservation and backfills one PENDING reference per AVAILABLE, ARCHIVED or VERSION row. Unpublished and pre-upgrade DELETING reservations keep direct cleanup. The composite foreign key requires the tenant, provider, content key, SHA-256 and byte length to agree. One physical provider key belongs to only one tenant. The partial unique content_canonical index arbitrates competing promotions per organization, provider, digest and length. The content_work and expired_link_work indexes order due jobs. document_content_refs supports reverse lookups and the final anti-join before deletion. V10 also introduces organizations.catalog_revision and an audit insert trigger to invalidate display entries in the mutation transaction.
+
+V11 preserves resource_access for mixed projections. scoped_access skips recursion on document-only paths without a live matching folder grant. Folder ownership is constrained to the same owner as its contents. Direct recipients see a hidden parent as null, owners retain the actual folder, and a live folder grant invokes the full inheritance walk. visible_documents, historical downloads and link downloads resolve content_key. Neither key is serialized to the client. Stop older binaries before upgrade and allow time and WAL space for the payload backfill and index builds. A rollback requires a consistent pre-upgrade database and object backup.
+
+## V12 payload identity
+
+V12 adds two BEFORE UPDATE triggers. The shared physical tuple (organization, provider, object key, checksum and size) and each payload's original reservation identity, checksum, size and type cannot change. Earlier composite foreign keys use ON UPDATE CASCADE. Rejecting identity changes before that action prevents one update from altering multiple historical payloads. Renames, lifecycle transitions, reference accounting and redirection of content_key to a matching object still work. A provider switch changes the destination of future writes. An administrator cannot migrate data by editing a provider field. The triggers do not detect preexisting corruption, replace storage integrity checks or constrain privileged operators who disable them.

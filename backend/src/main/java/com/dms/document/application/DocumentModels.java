@@ -94,6 +94,11 @@ public final class DocumentModels {
             return new Page<>(items.subList(0, limit), next <= 1_000_000 ? next : null);
         }
     }
+    // Internal projection, never returned from an HTTP handler.
+    public record DownloadSource(String filename, String contentType, long sizeBytes, UUID organizationId,
+                                 UUID id, StorageService.Provider storageProvider, UUID storageKey) {
+        public FileLocation location() { return new FileLocation(organizationId,id,storageProvider,storageKey); }
+    }
     public record FileLocation(UUID organizationId, UUID id, StorageService.Provider storageProvider, UUID storageKey) { }
     public enum Sort { NAME, NEWEST, OLDEST, SIZE }
     public enum Failure { HIDDEN, INVALID, CONFLICT, TOO_LARGE, UNSUPPORTED, BLOCKED }

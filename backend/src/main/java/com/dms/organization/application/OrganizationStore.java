@@ -11,6 +11,10 @@ import com.dms.organization.application.OrganizationModels.Role;
 import com.dms.organization.application.OrganizationModels.Unit;
 
 public interface OrganizationStore {
+    Optional<Long> displayRevision(UUID org, UUID actor);
+    Optional<Boolean> currentMemberPolicy(UUID org, UUID actor);
+    boolean displayPolicy(UUID org, UUID actor, long revision);
+    Optional<Long> lockForMember(UUID org, UUID actor, boolean write);
     boolean externalSharing(UUID org);
     void externalSharing(UUID org, boolean enabled);
     void create(UUID org, String name, UUID owner);

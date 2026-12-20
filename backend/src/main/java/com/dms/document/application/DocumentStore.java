@@ -22,7 +22,7 @@ public interface DocumentStore {
     void deactivateFolder(Scope scope, UUID id);
 
     Optional<Item> document(Scope scope, UUID id);
-    Optional<FileLocation> availableFile(Scope scope, UUID id);
+    Optional<DocumentModels.DownloadSource> downloadSource(Scope scope, UUID id);
     List<Item> documents(Scope scope, UUID folder, String search, DocumentModels.Filters filters, Sort sort, boolean shared, int limit, int offset);
     void reserve(Scope scope, FileLocation object, UUID folder, String filename,
                  String type, long size, String checksum, OffsetDateTime deadline);
@@ -33,8 +33,8 @@ public interface DocumentStore {
     void archive(Scope scope, UUID id, int days);
     List<DocumentModels.Trash> trash(Scope scope, int limit, int offset);
     List<DocumentModels.Activity> activity(Scope scope, int limit, int offset);
-    boolean recover(Scope scope, UUID id);
-    boolean purge(Scope scope, UUID id, boolean expired);
+    boolean recover(Scope scope, UUID id, OffsetDateTime archivedAt);
+    boolean purge(Scope scope, UUID id, boolean expired, OffsetDateTime archivedAt);
     boolean expireOne();
     void restoreVersion(Scope scope, UUID document, UUID version, UUID newId);
     void addVersion(Scope scope, UUID document, UUID object, UUID requestKey);
@@ -44,7 +44,7 @@ public interface DocumentStore {
     Optional<FileLocation> versionFile(Scope scope, UUID document, UUID version);
     Optional<DocumentModels.Access> access(Scope scope, DocumentModels.Resource kind, UUID id);
     void setGrant(Scope scope, DocumentModels.Resource kind, UUID id, DocumentModels.Subject type,
-                  UUID subject, int rights, boolean owner, OffsetDateTime expiresAt, boolean download);
+                  UUID subject, int rights, boolean owner, boolean legacy, OffsetDateTime expiresAt, boolean download);
     List<DocumentModels.Grant> grants(Scope scope, DocumentModels.Resource kind, UUID id,
                                      boolean owner, boolean legacy, int limit, int offset);
     int govern(Scope scope, UUID id, DocumentModels.Classification classification, List<String> tags);

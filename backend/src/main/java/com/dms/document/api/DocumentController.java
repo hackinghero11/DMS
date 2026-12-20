@@ -2,7 +2,9 @@ package com.dms.document.api;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
 import java.util.List;
+import org.springframework.format.annotation.DateTimeFormat;
 import java.util.Set;
 import com.dms.document.application.DocumentModels.Classification;
 import com.dms.document.application.DocumentModels.Filters;
@@ -256,17 +258,21 @@ class DocumentController {
     }
 
     @PostMapping("/trash/{id}/restore")
-    Item recover(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session) {
-        return documents.recover(scope(org,session),id);
+    Item recover(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session,
+                 @RequestHeader(value="X-Archived-At",required=false)
+                 @DateTimeFormat(iso=DateTimeFormat.ISO.DATE_TIME) OffsetDateTime archivedAt) {
+        return documents.recover(scope(org,session),id,archivedAt);
     }
 
     @DeleteMapping("/trash/{id}")
     @ResponseStatus(HttpStatus.ACCEPTED)
     void purge(@PathVariable UUID org, @PathVariable UUID id, @AuthenticationPrincipal ActiveSession session,
-               @RequestHeader("X-Confirm-Purge") UUID confirmation) {
+               @RequestHeader("X-Confirm-Purge") UUID confirmation,
+               @RequestHeader(value="X-Archived-At",required=false)
+               @DateTimeFormat(iso=DateTimeFormat.ISO.DATE_TIME) OffsetDateTime archivedAt) {
         if (!id.equals(confirmation)) throw new com.dms.document.application.DocumentModels.Rejected(
                 com.dms.document.application.DocumentModels.Failure.INVALID);
-        documents.purge(scope(org,session),id);
+        documents.purge(scope(org,session),id,archivedAt);
     }
 
     @GetMapping({"/documents/{id}/content","/documents/{id}/versions/{version}/content"})
@@ -282,21 +288,20 @@ class DocumentController {
             var item = download;
             if (object.length() != item.sizeBytes()) throw new StorageService.Unavailable(null);
 
-            recheck.run();
-            response.setContentType(item.contentType());
-            response.setContentLengthLong(item.sizeBytes());
-            response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
-                    ContentDisposition.attachment().filename(item.filename(), StandardCharsets.UTF_8).build().toString());
-
             byte[] buffer = new byte[64 * 1024];
             long remaining = item.sizeBytes();
             var output = response.getOutputStream();
             while (remaining > 0) {
-                if (remaining != item.sizeBytes() && (item.sizeBytes() - remaining) % AUTHORIZATION_WINDOW == 0) {
-                    recheck.run();
-                }
                 int count = object.stream().readNBytes(buffer, 0, (int) Math.min(remaining, buffer.length));
                 if (count == 0) throw new IOException("Stored object ended early");
+                // Storage reads can block while a session, link or ACL is revoked.
+                if ((item.sizeBytes() - remaining) % AUTHORIZATION_WINDOW == 0) recheck.run();
+                if (remaining == item.sizeBytes()) {
+                    response.setContentType(item.contentType());
+                    response.setContentLengthLong(item.sizeBytes());
+                    response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                            ContentDisposition.attachment().filename(item.filename(), StandardCharsets.UTF_8).build().toString());
+                }
                 output.write(buffer, 0, count);
                 remaining -= count;
             }
@@ -311,7 +316,11 @@ class DocumentController {
                 }
                 return;
             }
-            response.reset();
+            if (response.containsHeader(HttpHeaders.CONTENT_DISPOSITION)) {
+                String requestId = response.getHeader("X-Request-Id");
+                response.reset();
+                if (requestId != null) response.setHeader("X-Request-Id", requestId);
+            }
             if (ex instanceof RuntimeException failure) throw failure;
             throw new StorageService.Unavailable(ex);
         }

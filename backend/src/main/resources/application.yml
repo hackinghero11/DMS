@@ -21,6 +21,9 @@ spring:
       max-request-size: ${DMS_MAX_REQUEST_SIZE:51MB}
       resolve-lazily: true
   datasource:
+    hikari:
+      maximum-pool-size: ${DMS_DB_POOL_SIZE:10}
+      connection-timeout: 5000
     url: ${DMS_DB_URL:jdbc:postgresql://127.0.0.1:5432/dms}
     username: ${DMS_DB_USER}
     password: ${DMS_DB_PASSWORD}
@@ -65,6 +68,7 @@ dms:
     s3-path-style: ${DMS_S3_PATH_STYLE:false}
     max-upload-size: ${DMS_MAX_UPLOAD_SIZE:50MB}
     cleanup-enabled: ${DMS_STORAGE_CLEANUP_ENABLED:true}
+    maintenance-interval: ${DMS_STORAGE_MAINTENANCE_INTERVAL:PT5S}
     cleanup-interval: ${DMS_STORAGE_CLEANUP_INTERVAL:PT30S}
   auth:
     signing-key: ${DMS_JWT_SIGNING_KEY}
@@ -76,3 +80,8 @@ dms:
     login-limit: ${DMS_LOGIN_LIMIT:10}
     registration-limit: ${DMS_REGISTRATION_LIMIT:10}
     rate-window: ${DMS_AUTH_RATE_WINDOW:PT1M}
+management:
+  endpoints.web.exposure.include: health,metrics
+  endpoint.health.show-details: never
+  health.mail.enabled: false
+logging.structured.format.console: ecs

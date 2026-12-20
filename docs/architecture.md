@@ -12,7 +12,7 @@ flowchart LR
     Capability --> App
     App -->|Identity, metadata and cleanup state| DB[(PostgreSQL)]
     App -->|Verification and recovery messages| Mail[SMTP relay or local Mailpit]
-    App -->|Rate limits| Redis[(Redis)]
+    App -->|Limits and policy display| Redis[(Redis)]
     App -->|Staged bytes when configured| Scanner[Private ClamAV]
     App -->|Audit and scoped search| DB
     App -->|Files with provider LOCAL| Local[(Private mounted filesystem)]
@@ -57,7 +57,7 @@ The only saved preferences are theme, sidebar state and file layout. Access cred
 
 - Organize packages by module first. Within a module, use an API adapter that maps HTTP DTOs, an application layer that coordinates use cases and transactions, a domain layer that holds policies and invariants, and infrastructure adapters for persistence and external services. Use Bean Validation for boundary constraints and enforce business invariants at the use case or domain boundary.
 - Keep dependencies pointing toward application and domain code. Publish small application interfaces for synchronous module calls and durable events or job records for deferred work. Keep persistence models and repositories internal to their owning module. Avoid dependency cycles and test module imports once the code exists.
-- Authorize and commit metadata mutations with their audit events. Storage writes and cleanup lock only the corresponding document row to serialize competing object operations. Scoped metadata changes use the organization lock, which is released during storage I/O.
+- Authorize and commit metadata mutations with their audit events. Storage writes lock the corresponding document row. Cleanup and consolidation also lock the affected physical references. Scoped metadata changes use the organization lock, which is released during storage I/O.
 
 ## Document lifecycle
 
@@ -77,10 +77,10 @@ stateDiagram-v2
     ARCHIVED --> DELETING: confirmed purge or retention deadline
     VERSION --> DELETING: associated document purged
     DELETING --> DELETING: retry provider failure
-    DELETING --> DELETED: object removed
+    DELETING --> DELETED: payload reference released
 ```
 
-Version restore appends an immutable version row referencing the selected payload with a fresh ID and number. Publication and restoration serialize with grants, status changes and directory writes on the organization row. The activity query joins current visibility before pagination. Trash has an independent owner-only projection. Purge atomically queues the root object and every distinct version payload for the existing retry worker. Only previously validated files are eligible for version restore.
+Version restore appends an immutable version row referencing the selected payload with a fresh ID and number. Publication and restoration serialize with grants, status changes and directory writes on the organization row. The activity query joins current visibility before pagination. Trash has an independent owner-only projection. Purge atomically queues the root object and every distinct version payload for the existing retry worker. Restore checks write access and snapshots the current document, source revision and private object reference. The storage adapter streams the object for size and SHA-256 verification outside the transaction. A second transaction under the organization write lock reauthorizes the actor and compares the snapshots before publishing and auditing. This costs one provider read per restore and uses the upload rate budget. No new object is written.
 
 Folders belong to the same organization and owner as their contents. Organization locking serializes hierarchy changes. Moves reject cycles and nesting beyond 32 folders. Delete checks include active child folders and both available and uploading documents. See the [storage guide](storage.md) for deployments and limits.
 
@@ -91,3 +91,29 @@ Sprint 1 targets Java 21 and pins Spring Boot 4.1.3, Maven Wrapper 3.9.11, Node 
 Flyway includes its PostgreSQL module. The S3 adapter uses AWS SDK for Java 2.59.11. MinIO exercises the S3-compatible path in development. [Flyway PostgreSQL reference](https://documentation.red-gate.com/flyway/reference/database-driver-reference/postgresql-database)
 
 Run containers with non-root users and private service networks. Keep durable volumes or managed persistence separate from application containers. Configure request limits and timeouts at the ingress and application, and keep management endpoints on an internal network. Use distinct service credentials and health probes with minimal response bodies.
+
+## Sprint 7 read and maintenance paths
+
+```mermaid
+flowchart LR
+    Client --> API[Authenticated API]
+    API --> Membership[Lock tenant and recheck membership]
+    Membership --> ACL[PostgreSQL scoped_access]
+    ACL --> Page[Authorized rows and current version]
+    Page --> Object[Private content by provider and key]
+    API --> Display[Member and revision checks around display cache]
+    Display --> Redis[Redis by tenant actor revision]
+    Display --> DB[(PostgreSQL)]
+    API --> Publish[Validate, reserve, store, reauthorize]
+    Publish --> DB
+    DB --> Jobs[Claim due work with SKIP LOCKED]
+    Jobs --> Object
+    Jobs --> DB
+    Operator -->|Separate credential| Actuator
+```
+
+The organization service checks active membership in the tenant lock statement and checks the role again under that lock in a fresh READ COMMITTED statement. This closes the race with concurrent removal. Shared reads coexist. Writes to grants, membership, versions and lifecycle still serialize on the organization. Upload staging and storage operations can overlap across independent reservations. Version numbers and logical object identity stay database constrained. The document module resolves download permission and the current payload together. The HTTP stream retains its periodic authorization checks.
+
+The sharing-policy display endpoint checks current membership and the catalog revision in PostgreSQL before and after accessing its one-bit Redis entry. This path holds no tenant lock during Redis calls. If the revision changed it reads the current policy with a new membership check. All session, content, hierarchy and grant decisions go to PostgreSQL. A transactional revision fences older display entries across instances. See [cache and metric boundaries](security.md#sprint-7-operational-boundaries).
+
+PostgreSQL doubles as a durable work queue. A storage adapter failure leaves retryable state. Verification reserves a pending duplicate for five minutes in a short transaction. It streams the canonical file without a JDBC connection, then locks and rechecks both references before committing a redirect. V12 protects the stored object identity and integrity fields used by that comparison. The same instance can serve requests and process jobs, or deployments can disable maintenance on selected nodes. All workers must see the same private storage including the same mounted filesystem and bucket for a given provider. Cross-host JVMs with separate local disks are unsafe. See [storage operations](storage.md#physical-content-maintenance) and [measurements](performance.md).

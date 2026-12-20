@@ -1,5 +1,9 @@
 package com.dms.organization.infrastructure;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.dao.DataAccessException;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -20,8 +24,63 @@ import org.springframework.stereotype.Repository;
 class PostgresOrganizations implements OrganizationStore {
     private final JdbcClient jdbc;
 
-    PostgresOrganizations(JdbcClient jdbc) {
+    private final StringRedisTemplate cache;
+    private final MeterRegistry meters;
+
+    PostgresOrganizations(JdbcClient jdbc, StringRedisTemplate cache, MeterRegistry meters) {
         this.jdbc = jdbc;
+        this.cache = cache;
+        this.meters = meters;
+    }
+
+    private static final String MEMBER = """
+             FROM dms.organizations o
+             JOIN dms.organization_memberships m ON m.organization_id=o.id
+             JOIN dms.users u ON u.id=m.user_id
+             WHERE o.id=:org AND m.user_id=:actor AND m.active AND u.enabled
+            """;
+
+    public Optional<Long> displayRevision(UUID org, UUID actor) {
+        return jdbc.sql("SELECT o.catalog_revision " + MEMBER)
+                .param("org", org).param("actor", actor).query(Long.class).optional();
+    }
+
+    public Optional<Boolean> currentMemberPolicy(UUID org, UUID actor) {
+        return jdbc.sql("SELECT o.external_sharing " + MEMBER)
+                .param("org", org).param("actor", actor).query(Boolean.class).optional();
+    }
+
+    // The application rechecks active membership and revision after cache I/O.
+    // Only the UI's one-bit setting is cached. Never use it for issuance or redemption.
+    public boolean displayPolicy(UUID org, UUID actor, long revision) {
+        String key = "folio:display:v1:"+org+":"+actor+":"+revision;
+        try {
+            String value = cache.opsForValue().get(key);
+            if ("1".equals(value) || "0".equals(value)) {
+                meters.counter("folio.cache.requests","result","hit").increment();
+                return value.equals("1");
+            }
+        } catch (DataAccessException failure) {
+            meters.counter("folio.cache.requests","result","error").increment();
+            return currentMemberPolicy(org, actor).orElseThrow(() -> new Rejected(Rejection.HIDDEN));
+        }
+        boolean enabled = currentMemberPolicy(org, actor).orElseThrow(() -> new Rejected(Rejection.HIDDEN));
+        meters.counter("folio.cache.requests","result","miss").increment();
+        try {
+            cache.opsForValue().set(key,enabled ? "1" : "0",Duration.ofMinutes(2));
+        } catch (DataAccessException failure) {
+            meters.counter("folio.cache.requests","result","error").increment();
+        }
+        return enabled;
+    }
+
+    public Optional<Long> lockForMember(UUID org, UUID actor, boolean write) {
+        return jdbc.sql("""
+                SELECT o.catalog_revision FROM dms.organizations o
+                JOIN dms.organization_memberships m ON m.organization_id=o.id
+                WHERE o.id=:org AND m.user_id=:actor AND m.active
+                """ + (write ? " FOR UPDATE OF o" : " FOR SHARE OF o"))
+                .param("org",org).param("actor",actor).query(Long.class).optional();
     }
 
     public boolean externalSharing(UUID org) {

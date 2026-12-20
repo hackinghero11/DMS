@@ -27,7 +27,7 @@ class LinkController {
     }
 
     record NewLink(@NotNull OffsetDateTime expiresAt, Boolean external, Boolean allowDownload,
-                   @Size(max=72) String password) {
+                   @Size(max=72) String password, OffsetDateTime expectedModifiedAt) {
         @Override public String toString() { return "NewLink[redacted]"; }
     }
 
@@ -41,7 +41,7 @@ class LinkController {
                  @RequestBody @Valid NewLink body) {
         limiter.checkLink(session.account().id().toString());
         return links.create(new Scope(org,session.account().id()),doc,body.expiresAt(),Boolean.TRUE.equals(body.external()),
-                Boolean.TRUE.equals(body.allowDownload()),body.password());
+                Boolean.TRUE.equals(body.allowDownload()),body.password(),body.expectedModifiedAt());
     }
 
     @GetMapping(LINKS)

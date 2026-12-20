@@ -14,7 +14,7 @@ type Folder = Access & { id: string; parentId: string | null; name: string };
 type FileItem = Access & { classification: Classification; tags:string[]; id: string; folderId: string | null; filename: string; originalFilename: string;
   contentType: string; sizeBytes: number; sha256: string; createdAt: string; modifiedAt: string; status: string };
 type Page<T> = { items: T[]; nextOffset: number | null };
-type Target = Access & { id: string; name: string; kind: 'documents' | 'folders'; classification?:Classification; parentId?: string | null };
+type Target = Access & { id: string; name: string; kind: 'documents' | 'folders'; classification?:Classification; modifiedAt?:string; parentId?: string | null };
 type Edit = { action: 'rename' | 'move' | 'metadata' | 'versions' | 'sharing'; target: Target };
 const size = 25;
 
@@ -384,13 +384,15 @@ function History({ path, editable, revision, refresh, download }: { path: string
           try {
             await authorizedRequest(path+'/versions/'+v.id+'/restore','POST');
             refresh('Restored as a new version.');
-          } catch(e){ setError(message(e)); } finally {setBusy(false);}
+          } catch(e){
+            setError(e instanceof RequestError && e.status===409 ? 'File changed. Reopen history and check the current version.' : message(e));
+          } finally {setBusy(false);}
         }}>Restore version {v.versionNumber}</button>}</li>)}</ol>}</Pager>
   </>;
 }
 
 type Audience = 'USER' | 'DEPARTMENT' | 'TEAM' | 'ORGANIZATION';
-type Recipient = { subjectType: Audience; subjectId: string; label: string };
+type Recipient = { subjectType: Audience; subjectId: string; label: string; expiresAt?: string|null; allowDownload?: boolean };
 type Assignment = Recipient & { expiresAt:string|null; allowDownload:boolean; editable: boolean; delegated: boolean; permissions: Permission[] };
 type DirectoryEntry = { id: string; name: string };
 
@@ -459,16 +461,18 @@ function Sharing({ base, org, path, target, close }: {
   const { data, error: loadError } = useResource<Page<Assignment> & { delegable: Permission[] }>(
     endpoint + '?offset=' + offset + '&limit=' + size, revision);
   function pick(next?: Recipient, initial: Permission[] = ['READ']) {
-    const current=next as Assignment|undefined;
-    setExpiry(current?.expiresAt?new Date(current.expiresAt).toISOString().slice(0,19):'');
-    setDownload(current?.allowDownload??true);
+    setExpiry(next?.expiresAt ? new Date(next.expiresAt).toISOString().slice(0,19) : '');
+    setDownload(next?.allowDownload??true);
     setRecipient(next); setRights(initial); setError('');
   }
   async function change(subject: Recipient, permissions?: Permission[]) {
     setBusy(true); setError('');
     try {
+      // A datetime-local control displays seconds. Keep the original precision on an unchanged edit.
+      const unchanged = subject.expiresAt && new Date(subject.expiresAt).toISOString().slice(0,19) === expiry;
+      const expiresAt = unchanged ? subject.expiresAt : expiry ? expiry+'Z' : null;
       await authorizedRequest(endpoint + '/' + subject.subjectType + '/' + subject.subjectId,
-        permissions ? 'PUT' : 'DELETE', permissions ? { permissions, allowDownload:permissions.length>1 || download, expiresAt:expiry?expiry+'Z':null } : undefined);
+        permissions ? 'PUT' : 'DELETE', permissions ? { permissions, allowDownload:permissions.length>1 || download, expiresAt } : undefined);
       setOffset(0); setRevision(n => n + 1); pick();
       setNotice(permissions ? 'Permissions saved.' : 'Direct access revoked.');
     } catch (failure) {
@@ -503,7 +507,7 @@ function Sharing({ base, org, path, target, close }: {
         <button disabled={busy} onClick={() => pick()}>Cancel</button></div>
     </> : <>
       {target.owned && target.kind==='documents' && target.classification!=='CONFIDENTIAL' &&
-        <LinkManager path={path} base={base} isPublic={target.classification==='PUBLIC'}/>}
+        <LinkManager path={path} base={base} modifiedAt={target.modifiedAt} isPublic={target.classification==='PUBLIC'}/>}
       <h3>Direct access</h3>
       {!data.items.length && <p>No direct assignments on this page.</p>}
       <ul className="org-list">{data.items.map(g => <li key={g.subjectType + g.subjectId}>

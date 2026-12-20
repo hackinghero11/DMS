@@ -17,6 +17,8 @@ Sprint 1 establishes email and password accounts and secure browser sessions. Th
 
 Sprint 6 extends R4–R6. Version restoration appends history, archived files are recoverable only by the original owner before expiry, and permanent deletion queues all payloads. Controlled links expire and can be revoked. Public access requires explicit policy and PUBLIC classification. Activity is limited to currently readable files. OCR, inline previews, legal holds and native clients remain outside this sprint.
 
+Sprint 7 requires a reproducible before-and-after workload, protected operational telemetry, database-backed authorization and concurrent, tenant-scoped storage consolidation. Merging must preserve independent permissions and version history. Deleting one reference must leave every remaining reference readable. See [performance verification](performance.md).
+
 ## Cross-cutting acceptance criteria
 
 - Confidentiality. Authentication and resource authorization apply to every API and background path according to its actor. Tests cover cross-organization access, same-organization users without grants, inactive members, revocation, and attempts to infer a hidden resource through lists, filters, downloads, or errors.
