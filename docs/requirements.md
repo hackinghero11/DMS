@@ -28,3 +28,7 @@ Sprint 7 requires a reproducible before-and-after workload, protected operationa
 - Compatibility. Version API contracts and use explicit DTOs. Support existing data through tested migration paths and coordinate breaking contract revisions with the frontend.
 
 See the [security design](security.md) for the access matrix and the [API contract](api-contracts.md) for client behavior.
+
+## Release engineering
+
+Sprint 8 requires a repeatable same-origin deployment, persistent private storage, protected health and operational checks, safe capacity enforcement, isolated functional and recovery exercises and measured local workloads. A change of default provider preserves access through the original configured adapters. No deployment, publication or dedicated security assessment is implied by local acceptance. See [release gates](release.md) and [evidence](PROGRESS.md#sprint-8-release-engineering).

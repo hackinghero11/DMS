@@ -1,0 +1,16 @@
+# Local demonstration only. Never expose this development inbox or HTTP profile.
+services:
+  backend:
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      DMS_SMTP_HOST: mailpit
+      DMS_SMTP_PORT: "1025"
+      DMS_SMTP_AUTH: "false"
+      DMS_SMTP_TLS: "false"
+      DMS_SMTP_USER: ""
+      DMS_SMTP_PASSWORD: ""
+  mailpit:
+    image: axllent/mailpit:v1.27.4
+    ports:
+      - "127.0.0.1:${FOLIO_INBOX_PORT:-8091}:8025"
+    mem_limit: 128m

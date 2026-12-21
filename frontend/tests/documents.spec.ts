@@ -29,9 +29,18 @@ test('explores folders, uploads, moves, downloads, and archives versioned files'
   await expect(page.getByRole('button',{name:'Disable external links'})).toBeVisible();
   await page.getByRole('link', { name: 'My files' }).click();
 
+  await expect(page.getByText(/Your files use 0 B/)).toBeVisible();
   await page.getByRole('button',{ name:'New folder' }).click();
   await page.getByLabel('New folder name').fill('Projects');
   await page.getByRole('button', { name: 'Create folder' }).click();
+  let hiddenUsageRequests = 0;
+  const countUsage = (request: import('@playwright/test').Request) => {
+    if (request.url().endsWith('/storage')) hiddenUsageRequests++;
+  };
+  // Wait for the root refresh caused by folder creation before counting nested requests.
+  await expect(page.getByRole('button', { name: 'Open Projects' })).toBeVisible();
+  await expect(page.getByText(/Your files use 0 B/)).toBeVisible();
+  page.on('request', countUsage);
   await page.getByRole('button', { name: 'Open Projects' }).click();
   await expect(page.getByRole('navigation', { name: 'Folder breadcrumbs' }).getByRole('button', { name: 'Projects' })).toBeVisible();
   await page.getByRole('button',{ name:'New folder' }).click();
@@ -57,8 +66,11 @@ test('explores folders, uploads, moves, downloads, and archives versioned files'
   await documents.getByRole('button',{name:/Actions for/}).click();
   await page.getByRole('button', { name: 'Move' }).click();
   await page.getByRole('button', { name: 'Move here' }).click();
+  page.off('request', countUsage);
+  expect(hiddenUsageRequests).toBe(0);
   const crumbs = page.getByRole('navigation', { name: 'Folder breadcrumbs' });
   await crumbs.getByRole('button', { name: 'Root' }).click();
+  await expect(page.getByText('Your files use ' + Buffer.byteLength(bytes) + ' B', {exact:false})).toBeVisible();
   await page.getByLabel('Search filenames').fill('FINAL');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(documents.getByText('final.txt', { exact: true })).toBeVisible();

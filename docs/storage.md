@@ -69,3 +69,25 @@ FROM dms.stored_content WHERE state IN ('PENDING','RETIRED') GROUP BY state;
 ```
 
 Plan capacity for the full ingress volume and delayed cleanup. Deduplication saves retained bytes after convergence. It still incurs full transfer, temporary disk and provider writes plus verification reads. Provider deletes still occupy a database connection and row locks. Digest verification runs outside the transaction. A slow provider can delay later work. DELETED tombstones remain. S3 versioning or backup retention may preserve prior bytes after a successful delete. There is no cross-provider merge or untracked bucket scan.
+
+## Storage budgets
+
+One logical charge covers one uploaded payload, including every uploaded version and every archived payload. A restore revision reuses a payload and consumes no additional budget. Two identical uploads consume two charges even after consolidation. This keeps capacity independent of content equality. Pending reservations and deleting rows retain their charges until cleanup. Retention does not release space immediately.
+
+V13 adds an operator override on each organization. NULL inherits `DMS_STORAGE_QUOTA_BYTES` (5 GiB in release Compose, unlimited in standalone Java). Zero explicitly permits unlimited usage. Negative values are invalid. To change an override, use a privileged psql session, supply the verified tenant UUID and check exactly one row was updated.
+
+```sql
+UPDATE dms.organizations SET storage_quota_bytes = 1073741824 WHERE id = :'tenant'::uuid;
+```
+
+Reducing a cap blocks new writes over the cap. It never purges existing content. Documents.upload stages and scans before taking the organization write lock, then checks replay, local capacity, budget and reservation together. The budget sum is proportional to tenant payload count. No mutable counter needs reconciliation. A missing or full local volume can return 503. The free-space test is an estimate taken before reservation. Concurrent tenants can use that space. Leave headroom for the servlet temporary file and staging copy, filesystem overhead, delayed retirements and backups.
+
+Run the aggregate report from the repository root as the deployment operator.
+
+```sh
+docker compose --env-file .env.prod -p folio-prod -f compose.release.yaml exec -T postgres sh -ec 'psql -U "$POSTGRES_USER" -d dms' < ops/storage.sql
+```
+
+Compare published bytes plus reserved bytes against the effective budget. Physical bytes describe PENDING and CANONICAL payloads plus a separate retiring column. They exclude partial writes, provider-side versions, untracked objects and disk overhead. Check provider billing and disk directly as well. Never expose operator totals through tenant APIs. Watch `folio.storage.usable.bytes`, transfer failures and overdue jobs. Keep the default 512 MiB free-space floor or increase it for shared disks. The direct Java default floor is zero. S3 availability requires a separate provider check.
+
+Uploads reserve for 15 minutes. Leave scheduled cleanup enabled after restarts. Check for stale UPLOADING and DELETING rows and repeated storage errors. Correct capacity, mounts and provider access before retrying. Avoid manual row deletion or adjusting reference counts. See [deployment](deployment.md) for resource settings.

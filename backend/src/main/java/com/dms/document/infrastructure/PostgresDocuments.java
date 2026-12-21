@@ -14,6 +14,32 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 class PostgresDocuments implements DocumentStore {
+    // Caller owns the tenant write lock. Include pending reservations and
+    // payloads queued for deletion until cleanup actually releases them.
+    public boolean fitsBudget(UUID organization, long defaultLimit, long bytes) {
+        return jdbc.sql("""
+                SELECT CASE WHEN cap=0 THEN true ELSE
+                   :bytes + (SELECT coalesce(sum(size_bytes),0) FROM dms.documents
+                             WHERE organization_id=:org AND status <> 'DELETED') <= cap END
+                FROM (SELECT coalesce(storage_quota_bytes,:fallback) AS cap
+                      FROM dms.organizations WHERE id=:org) budget
+                """).param("org",organization).param("fallback",defaultLimit)
+                .param("bytes",bytes).query(Boolean.class).single();
+    }
+
+    public long ownedBytes(Scope scope) {
+        // An editor may submit a version for another owner. Count distinct
+        // payload rows by root ownership, never by uploader or restoration count.
+        return scoped("""
+                SELECT coalesce(sum(p.size_bytes),0) FROM dms.documents p
+                WHERE p.organization_id=:org AND EXISTS (
+                    SELECT 1 FROM dms.document_versions v JOIN dms.documents root
+                      ON root.organization_id=v.organization_id AND root.id=v.document_id
+                    WHERE v.organization_id=:org AND v.object_id=p.id
+                      AND root.owner_id=:actor AND root.status IN ('AVAILABLE','ARCHIVED'))
+                """,scope).query(Long.class).single();
+    }
+
     private static final String OWNED = " organization_id = :org AND owner_id = :owner ";
     private static final String ITEM = """
             id, folder_id, filename, original_filename, content_type, size_bytes, sha256, created_at, modified_at, status, owned, rights, classification, array_to_string(tags, ',') AS tag_text

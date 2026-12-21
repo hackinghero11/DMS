@@ -87,6 +87,7 @@ public final class DocumentModels {
         @JsonProperty public String permission() { return (rights & 34) != 0 ? "EDIT" : "READ"; }
     }
     public record PermissionPage(List<Grant> items, Integer nextOffset, List<Permission> delegable) { }
+    public record Usage(long ownedBytes, long maxUploadBytes) { }
     public record Page<T>(List<T> items, Integer nextOffset) {
         public static <T> Page<T> from(List<T> items, int limit, int offset) {
             if (items.size() <= limit) return new Page<>(items, null);
@@ -101,7 +102,7 @@ public final class DocumentModels {
     }
     public record FileLocation(UUID organizationId, UUID id, StorageService.Provider storageProvider, UUID storageKey) { }
     public enum Sort { NAME, NEWEST, OLDEST, SIZE }
-    public enum Failure { HIDDEN, INVALID, CONFLICT, TOO_LARGE, UNSUPPORTED, BLOCKED }
+    public enum Failure { QUOTA, HIDDEN, INVALID, CONFLICT, TOO_LARGE, UNSUPPORTED, BLOCKED }
 
     public static final class Rejected extends RuntimeException {
         private final Failure failure;

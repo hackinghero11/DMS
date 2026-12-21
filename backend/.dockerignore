@@ -1,3 +1,7 @@
 **
 !target/
 !target/dms-backend-0.1.0-SNAPSHOT.jar
+!pom.xml
+!src/
+!src/main/
+!src/main/**

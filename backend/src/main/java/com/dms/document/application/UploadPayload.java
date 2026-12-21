@@ -56,7 +56,7 @@ record UploadPayload(Path path, String filename, String contentType, long size, 
     }
 
     static String safeName(String value) {
-        if (value == null) throw new Rejected(INVALID);
+        if (value == null || value.codePoints().anyMatch(Character::isISOControl)) throw new Rejected(INVALID);
         String name = value.strip();
         if (name.isEmpty() || name.length() > 200 || name.endsWith(".")
                 || name.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT

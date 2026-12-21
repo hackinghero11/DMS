@@ -8,8 +8,9 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
+      COMPOSE_PROJECT_NAME: folio-ci-test
       DMS_SMTP_TLS: 'false'
       DMS_SMTP_PORT: 1025
       DMS_DB_USER: dms_app
@@ -21,6 +22,8 @@ jobs:
       DMS_DB_URL: jdbc:postgresql://127.0.0.1:15432/dms
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -32,6 +35,8 @@ jobs:
           node-version-file: frontend/.node-version
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Check repository formatting
+        run: git diff --check HEAD^ HEAD
       - name: Start isolated dependencies
         run: |
           for key in DMS_DB_PASSWORD DMS_MIGRATION_PASSWORD DMS_REDIS_PASSWORD DMS_JWT_SIGNING_KEY DMS_MINIO_PASSWORD; do
@@ -42,12 +47,23 @@ jobs:
           done
           docker compose config --quiet
           docker compose up -d --wait
+      - name: Check release scripts and upgrade a populated database
+        shell: pwsh
+        run: |
+          Get-ChildItem ops/*.mjs,performance/*.mjs,frontend/preview-demo.mjs | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          node --test ops/recovery.test.mjs
+          if ($LASTEXITCODE) { exit 1 }
+          & ./backend/src/test/verify-governance-upgrade.ps1 -Project folio-ci-test
       - name: Verify the backend
         run: bash ./mvnw --batch-mode --no-transfer-progress -Pintegration verify
         working-directory: backend
       - name: Build the frontend
         run: |
           npm ci
+          npm audit --audit-level=high
           npm run build
           npx playwright install --with-deps chromium
         working-directory: frontend
@@ -60,7 +76,7 @@ jobs:
           backend_pid=$!
           trap 'kill "$backend_pid" 2>/dev/null || true' EXIT
           if ! curl --fail --silent --retry 20 --retry-all-errors --retry-delay 1 --max-time 2 http://127.0.0.1:8080/api/v1/auth/csrf > /dev/null; then
-            cat "$RUNNER_TEMP/dms-backend.log"
+            echo 'API startup failed. Inspect dependency health.'
             exit 1
           fi
           npm --prefix frontend test
@@ -77,9 +93,25 @@ jobs:
         run: |
           export AWS_ACCESS_KEY_ID="$DMS_MINIO_USER" AWS_SECRET_ACCESS_KEY="$DMS_MINIO_PASSWORD"
           bash ./mvnw --batch-mode --no-transfer-progress -Pintegration -Dit.test=DocumentFlowIT failsafe:integration-test failsafe:verify
+      - name: Build release images and check the gateway
+        run: |
+          node ops/init.mjs demo
+          docker compose --env-file .env.demo -p folio-ci -f compose.release.yaml -f compose.https.yaml config --quiet
+          docker compose --env-file .env.demo -p folio-ci -f compose.release.yaml build backend web
+          docker run --rm --entrypoint nginx folio-ci-web -t
+          docker run --rm -e DMS_PUBLIC_ORIGIN=https://folio.example.invalid -v "$PWD/ops/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - name: Verify the production profile through local TLS
+        run: |
+          docker compose --env-file .env.demo -p folio-ci -f compose.release.yaml -f compose.https.yaml -f compose.tls-test.yaml up -d --wait --wait-timeout 180
+          curl -kfsS https://localhost:18443/ -o /dev/null
+          curl -kfsS https://localhost:18443/api/v1/auth/csrf -o /dev/null
+          test "$(curl -ksS -o /dev/null -w '%{http_code}' https://localhost:18443/actuator/health)" = 404
       - name: Stop isolated dependencies
         if: always()
         run: |
+          if [[ -f .env.demo ]]; then
+            docker compose --env-file .env.demo -p folio-ci -f compose.release.yaml -f compose.https.yaml -f compose.tls-test.yaml down --volumes
+          fi
           if [[ -n "$DMS_MINIO_PASSWORD" ]]; then
             docker compose -f compose.yaml -f compose.minio.yaml down --volumes
           fi

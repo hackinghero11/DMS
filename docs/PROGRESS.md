@@ -1,5 +1,57 @@
 # Progress log
 
+## Sprint 8 independent review
+
+20–21 December 2026. Reviewed the uncommitted Sprint 8 work against d298135. See [findings, evidence and remediation](sprint-8-review.md) and the [updated recovery procedure](backup.md). No Critical findings. Fixed two High, one Medium and one Low. No migration, API contract, permission rule or live session behavior changed.
+
+- **High** — recovery originally copied infrastructure credentials and a live session population. The baseline recovered the same signing key and two active sessions. Drills now generate independent secrets and revoke copied sessions, share links, invitations and account links in the restored database before startup.
+- **High** — a backup with a mismatched database role passed archive validation. The tool now matches the captured settings to the source, uses that same input for S3, and checks writer identity and restart time. The original mismatch now fails before writer shutdown with no output archive.
+- **Medium** — automatic retention could change the restored fixture before verification. Paused storage maintenance in the isolated copy. Five overdue archives remained available in the drill and production cleanup still defaults on.
+- **Low** — hidden storage requests caused repeated aggregate queries. Mounted the usage component only on the unfiltered root. A regression test counted six requests before correction. The first rerun had five passing browser cases and one failure from including the root refresh. After synchronizing on folder creation, zero hidden requests were observed and the refreshed root showed the uploaded size.
+
+| Executed locally | Final result |
+| --- | --- |
+| `& .\backend\src\test\verify-governance-upgrade.ps1 -Project folio-review8-it` | Populated V5–V13 rollback fixture passed with new NULL inheritance and negative quota checks. Clean installs also succeeded. |
+| `.\mvnw.cmd -ntp -B -Pintegration verify` in backend | BUILD SUCCESS. 8 units discovered, 7 passed, 1 Windows symlink skip. All 57 integration tests passed with no skips or errors, including 40 documents, 12 identity and 5 organization cases. Added shared-editor attribution, quota, authorized retry and revocation regression coverage. |
+| `docker run --rm --network none --user 10001:10001` with read-only JUnit launcher and compiled classes on eclipse-temurin:21-jre-noble | 2 filesystem tests passed, including the Windows skip. These repeat the local storage unit cases. |
+| `.\mvnw.cmd -ntp -B -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` | All 40 document tests repeated successfully on isolated MinIO, 0 failures, errors or skips. |
+| `npm.cmd --prefix frontend run build` and `npm.cmd --prefix frontend test` with DMS_TEST_WEB_PORT=18088 and DMS_TEST_MAILBOX=http://127.0.0.1:28088 | TypeScript and Vite passed with dependency directive warnings. 6 Chromium tests passed through the rebuilt release Nginx frontend, 0 failed or skipped. |
+| `node --test ops/recovery.test.mjs` | 4 passed, 0 failed or skipped. Added to the verification workflow. Remote configuration checks use synthetic inputs. |
+| `node ops/recovery.mjs` save, save-s3, validate and restore on folio-review8-demo, then `node ops/demo.mjs verify` and `node ops/demo.mjs mixed` | Local and mixed recovery passed on isolated projects. Zero live source sessions or consumable account, sharing or invitation links before canary logins. Fresh owner and peer logins, inherited access, search, three revisions, restored local and MinIO content passed. Confirmed pending source records and overdue archives survived independently. |
+| `docker compose --env-file .env.demo -p folio-review8-tls -f compose.release.yaml -f compose.https.yaml -f compose.tls-test.yaml up -d --build --wait --wait-timeout 180` | Local production profile healthy. SPA and CSRF returned 200, management returned 404. Confirmed HSTS, Secure HttpOnly Strict CSRF cookie and default cleanup enabled. |
+| `node --check` and `git diff --check` | Operator script syntax and tracked whitespace checks passed. |
+
+**Decision** — ready for the next engineering sprint and controlled evaluation. The hosted workflow, remote storage, public certificates, Linux VM reboot, ARM64, real mail, live cutover and sustained capacity remain unverified. No new k6 throughput measurements, external deployment or dedicated security testing in this review.
+
+## Sprint 8 release engineering
+
+20 December 2026. Started from d298135 with existing uncommitted deployment, validation and test work. Inspected instructions, earlier sprint logs, migrations, application code, storage, frontend, workflows and benchmark harnesses. Preserved that work and the existing development stack. The plan was to stabilize packaging, add capacity accounting under existing locks, exercise isolated recovery, measure and document the release.
+
+Implemented the [single-host stack and cloud options](deployment.md), [capacity rules](storage.md#storage-budgets), V13 migration and [owner API](api-contracts.md#sprint-8-capacity), [encrypted recovery](backup.md), [synthetic demo](demo.md), responsive usage feedback and an expanded GitHub Actions workflow. See [release notes and changed files](release.md), [architecture](architecture.md#sprint-8-single-host-release) and [ER diagram](database.md#v13-organization-storage-budgets).
+
+### Local verification
+
+Tests used fictional data, fresh projects, private generated credentials, a temporary filesystem and loopback ports. The integration stack used folio-it8 on PostgreSQL 36432, Redis 37379, Mailpit SMTP 31026 and HTTP 38026, and MinIO 39006. The Docker demo used folio-rc8. The original development settings and volumes were excluded. Counts below are final runs with repeated subsets shown separately.
+
+| Command or check | Outcome |
+| --- | --- |
+| `.\mvnw.cmd -ntp -B -Pintegration verify` from backend | Build passed. Windows units 8 discovered, 7 passed, 1 symlink skip. Integration 56 passed, 0 failed, 0 errors, 0 skipped. Documents 39, identity 12, organizations 5. |
+| Linux Java 21 JUnit launcher, `docker run --rm --network none --user 10001:10001` with read-only classes, tests and launcher | Both LocalStorageServiceTest cases passed, including the Windows skip. Separate repeat, no additional distinct tests. |
+| `.\mvnw.cmd -ntp -B -Pintegration '-Dit.test=DocumentFlowIT' failsafe:integration-test failsafe:verify` with S3 default, path-style and isolated MinIO | 39 passed, 0 failed, 0 errors, 0 skipped. Includes simultaneous reservations, zero free space, usage isolation, version and archive accounting, provider switches, cleanup, redirect and deduplication failures, membership changes, sharing, audit and retention. |
+| `& .\backend\src\test\verify-governance-upgrade.ps1 -Project folio-it8` | Populated V5 through V13 migration replay in a rollback transaction passed. Fresh release Flyway installations also passed. Earlier migrations unchanged. |
+| `npm.cmd --prefix frontend run build` and npm audit | TypeScript and production bundle passed with third-party directive warnings. npm reported zero known vulnerabilities at check time. This is dependency hygiene only. |
+| `$env:DMS_TEST_WEB_PORT='18088'`, `$env:DMS_TEST_MAILBOX='http://127.0.0.1:28088'`, `npm.cmd --prefix frontend test` | Chromium 6 passed, 0 failures or skips. Registration, verification, cross-tab session, logout, password recovery, directory management, file lifecycle, keyboard, drag and drop, mobile and share-fragment state. Share navigation uses a mocked response. |
+| `node frontend/preview-demo.mjs` | Reviewed [desktop](screenshots/sprint8-1366.png) and [mobile](screenshots/sprint8-390.png). Corrected wrapping of the mobile folder action, balanced usage text and labeled progress. Checked final rendered results for overflow. |
+| [Demo commands](../README.md#quick-start-on-windows-or-linux), `node ops/demo.mjs check`, [MinIO switch](demo.md#optional-local-object-store-exercise), `restart backend` followed by `up -d --wait` and check | Source-built images, fresh migrations, seeded registration and mail, both roles, restored content, search and history passed. Old local content remained readable after changing the default to S3 and restarting the API. |
+| `docker compose --env-file .env.demo -p folio-tls8 -f compose.release.yaml -f compose.https.yaml -f compose.tls-test.yaml up -d --build --wait --wait-timeout 180` | Production profile on local Caddy TLS. Loopback 18443 returned 200 for SPA and CSRF, 404 for management. Verified HSTS and Secure HttpOnly Strict CSRF cookie. Redis stop returned health DOWN. Restart returned stack to healthy. Compose config checks passed for dev, TLS and AWS overlays. Nginx syntax and Caddy validation passed. |
+| `node ops/recovery.mjs` with save, save-s3, validate, restore and settings, then `node ops/demo.mjs verify` and `node ops/demo.mjs mixed` | [Both synthetic drills](backup.md#reproduce-the-synthetic-drill) passed in independent random recovery projects. Two logins, inherited access, three revisions, restored bytes, search and the mixed S3 download passed. Recovered settings matched by file hash. A changed ciphertext byte failed validation. |
+| `node performance/release.mjs` and `& .\performance\run.ps1` | [Full performance report](performance-8.md). 428 and 1,070 operations at 218.42 and 351.29/s. Original workload 1,332 at 386.17/s versus 429.14/s on the earlier V12 run. Zero HTTP and validation errors. 52 payload references converged to two files. |
+| `node --check` for operator, load and screenshot scripts, `git diff --check`, `git check-ignore` | Local syntax, whitespace and exclusion checks passed. No env, backup, Maven target or frontend build output tracked. Hosted Actions has not run here. |
+
+An early integration run failed one disabled-account test because its login helper required success when the assertion expected denial. Replaced that helper call with a raw request and retained the 401 assertion. A first TLS smoke attempt collided with the demo web port. The test override now uses 18090. Final runs include a disk-gauge lifetime fix, a check that a missing volume creates no reservation and an ordering correction so a version replay needs no new capacity.
+
+Removed the six temporary Docker test projects and their synthetic volumes, generated settings and practice archives. No push, tag, public deployment, paid resources, real provider validation or dedicated security assessment. Recommended candidate **v1.0.0-rc.1** for controlled evaluation subject to the [remaining release gates](release.md#release-gates-and-roadmap).
+
 ## Sprint 7 independent review
 
 20 December 2026. Reviewed the current working tree, including the existing Sprint 6 review changes. See the [review report](sprint-7-review.md) for impact, affected methods, reproduction and fixes. No previous migration was edited. V12 enforces immutable physical and reservation metadata. Policy display checks membership and revision before and after Redis. Digest verification now runs outside its locking transactions. The k6 gate requires all planned measurements.

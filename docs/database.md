@@ -110,3 +110,38 @@ V11 preserves resource_access for mixed projections. scoped_access skips recursi
 ## V12 payload identity
 
 V12 adds two BEFORE UPDATE triggers. The shared physical tuple (organization, provider, object key, checksum and size) and each payload's original reservation identity, checksum, size and type cannot change. Earlier composite foreign keys use ON UPDATE CASCADE. Rejecting identity changes before that action prevents one update from altering multiple historical payloads. Renames, lifecycle transitions, reference accounting and redirection of content_key to a matching object still work. A provider switch changes the destination of future writes. An administrator cannot migrate data by editing a provider field. The triggers do not detect preexisting corruption, replace storage integrity checks or constrain privileged operators who disable them.
+
+## V13 organization storage budgets
+
+```mermaid
+erDiagram
+  ORGANIZATIONS ||--o{ DOCUMENTS : scopes
+  ORGANIZATIONS ||--o{ STORED_CONTENT : isolates
+  DOCUMENTS ||--o{ DOCUMENT_VERSIONS : root
+  DOCUMENTS ||--o{ DOCUMENT_VERSIONS : payload
+  STORED_CONTENT o|--o{ DOCUMENTS : backs
+  ORGANIZATIONS {
+    uuid id PK
+    bigint storage_quota_bytes "nullable override"
+  }
+  DOCUMENTS {
+    uuid organization_id FK
+    uuid id
+    bigint size_bytes
+    text status
+    uuid content_key
+  }
+  DOCUMENT_VERSIONS {
+    uuid document_id
+    uuid object_id
+    uuid version_id
+  }
+  STORED_CONTENT {
+    uuid organization_id
+    uuid object_key
+    bigint refs
+    text state
+  }
+```
+
+The diagram shows logical relationships and selected columns. The partial storage_budget index covers size by tenant for non-DELETED rows. The version_payload_lookup index supports counting each owned payload once via EXISTS, even after repeated restores. V13 preserves existing rows and earlier migration checksums. The organization row lock serializes reservations across service instances. See [charging rules](storage.md#storage-budgets).

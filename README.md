@@ -1,4 +1,36 @@
-# Secure Enterprise Document Management System
+# Folio · Secure document management
+
+Folio is a multi-tenant document workspace with version history, private-by-default files, live permission checks and an organization audit trail. This repository contains the web client, API, schema, deployment configuration and reproducible local exercises.
+
+[Run the demo](docs/demo.md) · [Deploy on Linux](docs/deployment.md) · [Back up and recover](docs/backup.md) · [Release evidence](docs/release.md) · [Engineering index](docs/README.md)
+
+![Folio explorer with the fictional Aurora Research workspace](docs/screenshots/sprint8-1366.png)
+
+## Capabilities
+
+- **Workspace** — verified accounts, rotating sessions, organizations, invitations, departments and teams.
+- **Files** — keyboard and mobile navigation, uploads, private streaming, search, tags, classification, immutable revisions, restore and retention.
+- **Sharing** — user and group grants, folder inheritance, expiring links, optional download rights and audit export. Directory administration alone grants no private file access.
+- **Operations** — organization quotas, owner usage, per-tenant deduplication, durable cleanup jobs, protected metrics and coordinated encrypted backups.
+
+Java 21, Spring Boot, Spring Security and JDBC run as one modular service. PostgreSQL 18 and Flyway own state. Redis supports throttling and policy display. The React and TypeScript client builds with Vite. Nginx serves the client and API on one origin behind Caddy. Documents live on a private volume or in configured S3-compatible storage.
+
+## Quick start on Windows or Linux
+
+Use a fresh terminal at the repository root with Node 24, Docker running Linux containers and Compose v2 with BuildKit. Reserve ports 18088 and 28088. Use the generated settings again on subsequent starts. Run the initializer and seed once only.
+
+```sh
+node ops/init.mjs demo
+docker compose --env-file .env.demo -p folio-rc8 -f compose.release.yaml -f compose.demo.yaml up -d --build --wait --wait-timeout 200
+node ops/demo.mjs seed
+node ops/demo.mjs check
+```
+
+Open [Folio](http://127.0.0.1:18088). Use the generated local sign-ins in `.env.demo-users` or register and verify in [Mailpit](http://127.0.0.1:28088). The demo uses HTTP on loopback. Keep it private. Stop with `docker compose --env-file .env.demo -p folio-rc8 -f compose.release.yaml -f compose.demo.yaml stop`. Keep the same project name to reuse data.
+
+**Upgrading an existing installation?** Follow the [upgrade checklist](docs/deployment.md#upgrade-and-rollback) before running a newer backend. Never point a second stack at a live database or an existing bucket. The recommended candidate label is `v1.0.0-rc.1` pending release checks. No public cloud environment has been validated.
+
+## Previous milestones
 
 The Java 21 Spring Boot modular monolith and React TypeScript client provide account authentication, organization management, and private file management. Sign in, open **Organizations**, and choose **My files** in an organization to use the explorer.
 

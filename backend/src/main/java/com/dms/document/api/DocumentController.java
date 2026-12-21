@@ -109,6 +109,12 @@ class DocumentController {
         documents.deleteFolder(scope(org, session), id);
     }
 
+    @GetMapping("/storage")
+    com.dms.document.application.DocumentModels.Usage usage(@PathVariable UUID org,
+            @AuthenticationPrincipal ActiveSession session) {
+        return documents.usage(scope(org,session));
+    }
+
     @GetMapping("/documents")
     Page<Item> list(@PathVariable UUID org, @AuthenticationPrincipal ActiveSession session,
                     @RequestParam(required = false) UUID folder, @RequestParam(defaultValue = "") @Size(max = 200) String q,

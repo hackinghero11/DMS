@@ -24,6 +24,7 @@ function message(error: unknown) {
     if (error.status === 429) return 'Request limit reached. Wait a minute before trying again.';
     if (error.status === 422) return 'Upload blocked by security policy. The file was not published.';
     if (error.status === 409) return 'Check the name, folder contents, destination and sharing policy.';
+    if (error.status === 507) return 'Organization storage quota reached. Ask your administrator to increase capacity or permanently remove unneeded files.';
     if (error.status === 413) return 'The file exceeds the upload limit.';
     if (error.status === 415) return 'The file type does not match a supported extension.';
     if (error.status === 400) return 'Check names, filter values and date ranges and try again.';
@@ -79,6 +80,13 @@ export function DocumentExplorer() {
 function bytes(n: number) {
   if (n < 1024) return n + ' B';
   return n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+}
+
+function StorageNote({base, revision}: {base: string; revision: number}) {
+  const {data, error} = useResource<{ownedBytes: number; maxUploadBytes: number}>(base + '/storage', revision);
+  if (error) return <small className="storage-note" role="status">Storage usage unavailable.</small>;
+  if (!data) return null;
+  return <small className="storage-note">Your files use {bytes(data.ownedBytes)} including versions and trash. Limit {bytes(data.maxUploadBytes)} per upload.</small>;
 }
 
 function FileMark({file}: {file: FileItem}) {
@@ -263,6 +271,7 @@ function Explorer({ org, shared, filters, apply }: { org: string; shared: boolea
           <button className="primary" disabled={busy} onClick={() => picker.current?.click()}><Upload/>Upload</button></>}
       </div>
     </div>
+    {!shared && !folder && !filtered && !query && <StorageNote base={base} revision={revision}/>}
     {filtered && <div className="actions filter-chips">{Object.entries(filters).map(([k,v]) =>
       <button key={k} onClick={() => {const next = {...filters};delete next[k];apply(next);}}>{k} · {v}<X/></button>)}
       <button onClick={() => apply({})}>Clear filters</button></div>}
@@ -270,7 +279,7 @@ function Explorer({ org, shared, filters, apply }: { org: string; shared: boolea
       <Advanced values={filters} apply={next => {setFilterDialog(false); apply(next);}}/>
     </Modal>}
     {current && !current.owned && canUpload && <p>Uploads belong to the folder owner and inherit this folder’s access.</p>}
-    {progress && <div role="status">Uploading {progress.index} of {progress.count} <progress max={100} value={progress.value}/> {progress.value}%</div>}
+    {progress && <div role="status">Uploading {progress.index} of {progress.count} <progress aria-label="Upload progress" max={100} value={progress.value}/> {progress.value}%</div>}
     {crumbError && <p role="alert">{crumbError}</p>}
     {!creating && !moving && !edit && alert}
     <div className="tools">

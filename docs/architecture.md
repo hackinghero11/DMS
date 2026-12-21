@@ -117,3 +117,23 @@ The organization service checks active membership in the tenant lock statement a
 The sharing-policy display endpoint checks current membership and the catalog revision in PostgreSQL before and after accessing its one-bit Redis entry. This path holds no tenant lock during Redis calls. If the revision changed it reads the current policy with a new membership check. All session, content, hierarchy and grant decisions go to PostgreSQL. A transactional revision fences older display entries across instances. See [cache and metric boundaries](security.md#sprint-7-operational-boundaries).
 
 PostgreSQL doubles as a durable work queue. A storage adapter failure leaves retryable state. Verification reserves a pending duplicate for five minutes in a short transaction. It streams the canonical file without a JDBC connection, then locks and rechecks both references before committing a redirect. V12 protects the stored object identity and integrity fields used by that comparison. The same instance can serve requests and process jobs, or deployments can disable maintenance on selected nodes. All workers must see the same private storage including the same mounted filesystem and bucket for a given provider. Cross-host JVMs with separate local disks are unsafe. See [storage operations](storage.md#physical-content-maintenance) and [measurements](performance.md).
+
+## Sprint 8 single-host release
+
+```mermaid
+flowchart LR
+  U[Browser] -->|HTTPS| G[Caddy]
+  G --> W[Nginx and React]
+  W -->|/api/| B[Java 21 modular monolith]
+  B --> P[(PostgreSQL and durable jobs)]
+  B --> R[(Redis)]
+  B --> D[(Private volume)]
+  B --> S[Optional private S3]
+  B --> M[SMTP relay]
+  B --> C[Optional private clamd]
+  O[Offline backup operator] --> P
+  O --> D
+  O --> S
+```
+
+Only Caddy has public ports. The web test port binds loopback. PostgreSQL and Redis share a separate internal network with the backend. The backend retains egress for SMTP and storage. Actuator uses an independent operator credential and stays behind the gateway boundary. A private job queue in PostgreSQL survives API restarts. Redis is ephemeral. A host failure affects all colocated services. Use [paired backups](backup.md) and a separate recovery host.

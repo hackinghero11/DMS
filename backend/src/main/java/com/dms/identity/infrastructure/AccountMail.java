@@ -24,13 +24,13 @@ class AccountMail {
     private final String origin;
     private final String from;
 
-    AccountMail(JdbcClient jdbc, TransactionTemplate transactions, JavaMailSender sender,
+    AccountMail(org.springframework.core.env.Environment environment, JdbcClient jdbc, TransactionTemplate transactions, JavaMailSender sender,
                 @Value("${DMS_PUBLIC_ORIGIN:http://127.0.0.1:5173}") String origin,
                 @Value("${DMS_MAIL_FROM:folio@localhost.test}") String from) {
         URI uri = URI.create(origin);
         if (uri.getHost()==null || uri.getUserInfo()!=null || uri.getQuery()!=null || uri.getFragment()!=null
                 || !uri.getPath().isEmpty() || !("https".equals(uri.getScheme()) ||
-                ("http".equals(uri.getScheme()) && ("127.0.0.1".equals(uri.getHost()) || "localhost".equals(uri.getHost()))))) {
+                (!environment.matchesProfiles("prod") && "http".equals(uri.getScheme()) && ("127.0.0.1".equals(uri.getHost()) || "localhost".equals(uri.getHost()))))) {
             throw new IllegalArgumentException("Configure an HTTPS public origin or local loopback origin");
         }
         this.jdbc = jdbc;

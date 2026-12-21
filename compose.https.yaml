@@ -1,0 +1,25 @@
+services:
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DMS_PUBLIC_ORIGIN: ${DMS_PUBLIC_ORIGIN:?required}
+    volumes:
+      - ./ops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - gateway-config:/config
+    depends_on:
+      web: {condition: service_healthy}
+    mem_limit: ${FOLIO_GATEWAY_RAM:-128m}
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:2019/config/]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  certificates:
+  gateway-config:

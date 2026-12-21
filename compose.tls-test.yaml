@@ -1,0 +1,13 @@
+# Local release smoke test only. Caddy issues an untrusted localhost certificate.
+services:
+  web:
+    ports: !override
+      - "127.0.0.1:18090:8080"
+  gateway:
+    ports: !override
+      - "127.0.0.1:18443:443"
+    environment:
+      DMS_PUBLIC_ORIGIN: https://localhost
+  backend:
+    environment:
+      DMS_PUBLIC_ORIGIN: https://localhost:18443

@@ -37,6 +37,14 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM dms.documents WHERE status='ARCHIVED' AND archived_at IS NOT NULL AND purge_at IS NULL)
     THEN RAISE EXCEPTION 'legacy archive not preserved'; END IF;
   IF EXISTS (SELECT 1 FROM dms.organizations WHERE external_sharing) THEN RAISE EXCEPTION 'unsafe external policy'; END IF;
+  IF EXISTS (SELECT 1 FROM dms.organizations WHERE storage_quota_bytes IS NOT NULL) THEN
+    RAISE EXCEPTION 'legacy tenant must inherit the deployment budget';
+  END IF;
+  BEGIN
+    UPDATE dms.organizations SET storage_quota_bytes=-1;
+    RAISE EXCEPTION 'negative storage budget accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
   IF (SELECT count(*) FROM dms.resource_grants)<>2 THEN RAISE EXCEPTION 'bad count'; END IF;
 END $$;
 DO $$
@@ -89,7 +97,7 @@ BEGIN
         IF SQLERRM <> 'Payload identity is immutable' THEN RAISE; END IF;
     END;
 END $$;
-SELECT 'Populated V5 through V12 and append-only checks passed';
+SELECT 'Populated V5 through V13 and append-only checks passed';
 ROLLBACK;
 '@
 $script = @(
@@ -105,6 +113,7 @@ $script = @(
     (Get-Content "$migrations/V10__*" -Raw)
     (Get-Content "$migrations/V11__*" -Raw)
     (Get-Content "$migrations/V12__*" -Raw)
+    (Get-Content "$migrations/V13__*" -Raw)
     $check
 ) -join "`n"
 $script | docker compose -p $Project exec -T postgres sh -ec 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres'

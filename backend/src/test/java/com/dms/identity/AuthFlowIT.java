@@ -56,6 +56,20 @@ class AuthFlowIT {
     }
 
     @Test
+    void disabledAccountLosesLiveSessionAndRefreshAuthority() throws Exception {
+        String email=newEmail(), password=newPassword();
+        var csrf=csrf();
+        register(email,password,csrf);
+        var signedIn=login(email,password,csrf);
+        var jwt=access(signedIn);
+        assertThat(get("/me",jwt).statusCode()).isEqualTo(200);
+        jdbc.sql("UPDATE dms.users SET enabled=false WHERE email=:email").param("email",email).update();
+        assertThat(get("/me",jwt).statusCode()).isEqualTo(401);
+        assertThat(post("/refresh",csrf,refreshCookie(signedIn),null).statusCode()).isEqualTo(401);
+        assertThat(post("/login",csrf,null,credentials(email,password)).statusCode()).isEqualTo(401);
+    }
+
+    @Test
     void registrationLoginAndProtectedEndpoints() throws Exception {
         String email = newEmail();
         String password = newPassword();

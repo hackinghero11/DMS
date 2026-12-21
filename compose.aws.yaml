@@ -1,0 +1,10 @@
+services:
+  backend:
+    environment:
+      DMS_STORAGE_PROVIDER: ${DMS_STORAGE_PROVIDER:-S3}
+      DMS_S3_ENABLED: "true"
+      DMS_S3_BUCKET: ${DMS_S3_BUCKET:?private bucket required}
+      AWS_REGION: ${AWS_REGION:?region required}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}

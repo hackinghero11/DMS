@@ -1,4 +1,10 @@
 .env
+*.dump
+*.tar
+/backups/
+/.folio-*/
+*.folio.enc
+*.age
 .env.*
 !.env.example
 backend/target/

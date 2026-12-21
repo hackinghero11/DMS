@@ -263,7 +263,8 @@ dd { margin:4px 0 0; padding-bottom:14px; border-bottom:1px solid var(--line) }
 @media(max-width:480px){
   .heading h1 { width:100% }
   .heading .actions { width:100% }
-  .heading .actions button { flex:1 }
+  .heading .actions button { flex:1 1 auto; padding-inline:6px; gap:4px; white-space:nowrap }
+  .storage-note { display:block; text-wrap:balance; margin-block:6px }
   .item-name small { font-size:10px }
 }
 @media(prefers-reduced-motion:reduce){ * { transition:none!important; animation:none!important } }

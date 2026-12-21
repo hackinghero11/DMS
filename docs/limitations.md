@@ -1,5 +1,7 @@
 # Folio known limitations
 
+See [release gates](release.md) for the single-host failure domain, proxy limits, backup size ceiling, workload caveats and unverified environments.
+
 External capability links require an explicit organization opt-in. Evaluate these boundaries before handling sensitive production data.
 
 - **Sharing scope.** Grants are additive. One metadata-only grant cannot suppress a separate download grant. Link recipients see only the explicitly shared revision. Anyone holding an external link and any required password may forward them. A shared folder exposes current and future descendants. Moving a subtree can broaden access. Review the destination first. The dialog lists direct grants and the explorer indicates effective rights. There is no full explanation of inherited sources.

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.doReturn;
@@ -88,6 +89,41 @@ class DocumentFlowIT {
     @BeforeEach
     void resetAuthRateLimits() {
         redis.delete(List.of("dms:auth:login:127.0.0.1", "dms:auth:register:127.0.0.1"));
+    }
+
+    @Test
+    void releaseRejectsInvalidSearchInputs() throws Exception {
+        var owner=account();
+        String docs=organization(owner)+"/documents";
+        for (String param : List.of("tag=a%00b","q=a%00b","owner=a%00b","fileType=a%00b",
+                "modifiedTo=%2B999999999-12-31","limit=101","offset=-1","sort=UNKNOWN")) {
+            jsonCall("GET",docs+"?"+param,owner,null,400);
+        }
+    }
+
+    @Test
+    void releaseRevocationSurvivesConcurrentReadsAndDuplicateHistory() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var reader=join(owner,org);
+        var outsider=account();
+        String foreign=organization(outsider);
+        String original=file(owner,org,null,"internal.txt");
+        String independent=file(reader,org,null,"personal.txt");
+        var version=upload(owner,original+"/versions","next.txt","text/plain","confidential".getBytes(),201);
+        String history=original+"/versions/"+version.path("id").asString()+"/content";
+        String grant=original+"/permissions/USER/"+reader.id();
+        grant(owner,grant,204,"READ");
+        try (var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var read=pool.submit(()->send("GET",history,reader,null,null));
+            jsonCall("DELETE",grant,owner,null,204);
+            assertThat(read.get().statusCode()).isIn(200,404);
+        }
+        jsonCall("GET",history,reader,null,404);
+        jsonCall("GET",history.replace(org,foreign),outsider,null,404);
+        jsonCall("GET",original,reader,null,404);
+        assertThat(send("GET",independent+"/content",reader,null,null).body()).isEqualTo("confidential".getBytes());
+        assertThat(jsonCall("GET",org+"/documents?q=internal&limit=1",reader,null,200).path("items").size()).isZero();
     }
 
     @Test
@@ -824,6 +860,82 @@ class DocumentFlowIT {
     }
 
     @Test
+    void unavailableVolumeRejectsNewWritesWithoutReservingBytes() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        doReturn(StorageService.Provider.LOCAL).when(settings).defaultProvider();
+        var unavailable = mock(Path.class);
+        doReturn(mock(java.io.File.class)).when(unavailable).toFile();
+        doReturn(unavailable).when(settings).localDirectory();
+        assertThat(meters.get("folio.storage.usable.bytes").gauge().value()).isZero();
+        upload(owner, org + "/documents", "full.txt", "text/plain", "data".getBytes(), 503);
+        assertThat(jdbc.sql("SELECT count(*) FROM dms.documents WHERE organization_id=:id")
+                .param("id", UUID.fromString(org.substring(org.lastIndexOf('/') + 1))).query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void sharedVersionIsChargedOnceToItsRootEvenWhenReplayedAtCapacity() throws Exception {
+        var owner = account();
+        String org = organization(owner);
+        var editor = join(owner, org);
+        String doc = file(owner, org, null, "original.txt");
+        String grantPath = doc + "/permissions/USER/" + editor.id();
+        grant(owner, grantPath, 204, "WRITE");
+        jdbc.sql("UPDATE dms.organizations SET storage_quota_bytes=16 WHERE id=:org")
+                .param("org", orgId(org)).update();
+        UUID key = UUID.randomUUID();
+        String versions = doc + "/versions";
+        var first = upload(editor, versions, "edit.txt", "text/plain", "data".getBytes(), 201, key);
+        var replay = upload(editor, versions, "edit.txt", "text/plain", "data".getBytes(), 201, key);
+        assertThat(replay.path("id").asString()).isEqualTo(first.path("id").asString());
+        upload(editor, versions, "edit.txt", "text/plain", "data".getBytes(), 507);
+        assertThat(jsonCall("GET", org + "/storage", owner, null, 200).path("ownedBytes").asLong()).isEqualTo(16);
+        assertThat(jsonCall("GET", org + "/storage", editor, null, 200).path("ownedBytes").asLong()).isZero();
+        jsonCall("DELETE", grantPath, owner, null, 204);
+        upload(editor, versions, "edit.txt", "text/plain", "data".getBytes(), 404, key);
+        file(owner, organization(owner), null, "independent.txt");
+    }
+
+    @Test
+    void concurrentReservationsCannotOverrunQuota() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        jdbc.sql("UPDATE dms.organizations SET storage_quota_bytes=4 WHERE id=:org")
+                .param("org",orgId(org)).update();
+        var start=new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.Callable<Integer> sendFile=()->{
+            start.await(5,TimeUnit.SECONDS);
+            return postFile(owner,org+"/documents","test.txt","text/plain","data".getBytes(),UUID.randomUUID()).statusCode();
+        };
+        try(var pool=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()){
+            var one=pool.submit(sendFile);
+            var two=pool.submit(sendFile);
+            assertThat(List.of(one.get(),two.get())).containsExactlyInAnyOrder(201,507);
+        }
+    }
+
+    @Test
+    void quotaCountsArchivedVersionsOnceAndIsolatesPersonalTotals() throws Exception {
+        var owner=account();
+        String org=organization(owner);
+        var peer=join(owner,org);
+        jdbc.sql("UPDATE dms.organizations SET storage_quota_bytes=24 WHERE id=:org")
+                .param("org",orgId(org)).update();
+        String doc=file(owner,org,null,"budget.txt");
+        upload(owner,doc+"/versions","second.txt","text/plain","confidential".getBytes(),201);
+        jsonCall("POST",doc+"/versions/"+orgId(doc)+"/restore",owner,null,201);
+        jsonCall("DELETE",doc,owner,null,204);
+        assertThat(jsonCall("GET",org+"/storage",owner,null,200).path("ownedBytes").asLong()).isEqualTo(24);
+        assertThat(jsonCall("GET",org+"/storage",peer,null,200).path("ownedBytes").asLong()).isZero();
+        jsonCall("GET",org+"/storage",account(),null,404);
+        upload(peer,org+"/documents","blocked.txt","text/plain","a".getBytes(),507);
+        assertThat(purge(owner,org+"/trash/"+orgId(doc))).isEqualTo(202);
+        waitFor(()->jdbc.sql("SELECT count(*) FROM dms.documents WHERE organization_id=:org AND status<>'DELETED'")
+                .param("org",orgId(org)).query(Integer.class).single()==0);
+        file(peer,org,null,"released.txt");
+    }
+
+    @Test
     void sprint7PhysicalIdentityCannotRewriteTwoPublishedPayloads() throws Exception {
         var owner=account();
         String org=organization(owner);
@@ -1222,15 +1334,19 @@ class DocumentFlowIT {
     }
 
     private JsonNode upload(Account owner, String path, String filename, String mime, byte[] bytes, int status, UUID key) throws Exception {
+        var result=postFile(owner,path,filename,mime,bytes,key);
+        assertThat(result.statusCode()).as("upload %s", filename).isEqualTo(status);
+        return json.readTree(result.body());
+    }
+
+    private HttpResponse<byte[]> postFile(Account owner, String path, String filename, String mime, byte[] bytes, UUID key) throws Exception {
         String boundary = UUID.randomUUID().toString();
         var body = new ByteArrayOutputStream();
         body.writeBytes(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + filename
                 + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         body.writeBytes(bytes);
         body.writeBytes(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        var result = send("POST", path, owner, body.toByteArray(), "multipart/form-data; boundary=" + boundary, key);
-        assertThat(result.statusCode()).as("upload %s", filename).isEqualTo(status);
-        return json.readTree(result.body());
+        return send("POST", path, owner, body.toByteArray(), "multipart/form-data; boundary=" + boundary, key);
     }
 
     private JsonNode jsonCall(String method, String path, Account account, Object body, int status) throws Exception {

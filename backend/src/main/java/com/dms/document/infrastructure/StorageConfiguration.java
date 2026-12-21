@@ -37,6 +37,25 @@ class StorageConfiguration {
         return builder.build();
     }
 
+    // Only the isolated local demo provisions storage. AWS deployments must
+    // supply a private bucket and do not need bucket creation privileges.
+    @Bean
+    @org.springframework.context.annotation.Profile("local & !prod")
+    @ConditionalOnProperty(name = "DMS_DEMO_BUCKET_INIT", havingValue = "true")
+    org.springframework.boot.ApplicationRunner initializeDemoBucket(S3Client client, StorageSettings settings) {
+        return args -> {
+            if (!"http://minio:9000".equals(settings.s3Endpoint()) || !"folio-demo".equals(settings.s3Bucket())) {
+                throw new IllegalArgumentException("Unexpected demo object store");
+            }
+            try {
+                client.headBucket(request -> request.bucket(settings.s3Bucket()));
+            } catch (software.amazon.awssdk.services.s3.model.S3Exception failure) {
+                if (failure.statusCode()!=404) throw failure;
+                client.createBucket(request -> request.bucket(settings.s3Bucket()));
+            }
+        };
+    }
+
     @Bean
     @ConditionalOnProperty(name = "dms.storage.s3-enabled", havingValue = "true")
     S3StorageService s3Storage(S3Client client, StorageSettings settings) {

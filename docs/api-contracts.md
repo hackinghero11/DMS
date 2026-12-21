@@ -127,7 +127,7 @@ Paths below are relative to `/api/v1/organizations/{org}`. Supply a bearer token
 | GET /audit | Requires active OWNER. Returns `{items,nextOffset}` newest first by event time and ID. Optional filters are exact `action` (1–40 uppercase letters or underscores), `actor` (UUID), and `outcome` (SUCCESS, DENIED, FAILURE). Active non-owners receive 403 and nonmembers 404. |
 | GET /audit?export=true | Same filters, authorization and page shape, as an application/json attachment named folio-audit.json. Export pages independently. Concurrent events, including export events, can shift subsequent offsets. |
 
-Both lists default to limit 25 (1–100) and offset 0 (0–1,000,000). Lookahead uses visible rows only. No facet counts, suggestions or owner directory are returned. Nonblank `q` or any advanced filter searches the whole authorized view, including descendants. Omit folder for a global search. A supplied folder still requires access. Conditions combine with AND. Filename matching is a case-insensitive literal substring. Tag and owner email use case-insensitive equality, MIME and level use exact equality. Dates are inclusive UTC calendar dates in YYYY-MM-DD. Reversed ranges return 400.
+Both lists default to limit 25 (1–100) and offset 0 (0–1,000,000). Lookahead uses visible rows only. No facet counts, suggestions or owner directory are returned. Nonblank `q` or any advanced filter searches the whole authorized view, including descendants. Omit folder for a global search. A supplied folder still requires access. Conditions combine with AND. Filename matching is a case-insensitive literal substring. Tag and owner email use case-insensitive equality, MIME and level use exact equality. Dates are inclusive UTC calendar dates in YYYY-MM-DD. Reversed ranges, years outside 0001–9999 and control characters in search strings return 400.
 
 Levels are PUBLIC, INTERNAL, CONFIDENTIAL and RESTRICTED. Send 0–12 tags with 1–32 ASCII letters, digits, spaces, underscores or hyphens each, starting with a letter or digit. Tags are trimmed, lowercased, deduplicated and sorted. Send [] to clear. See [classification policy](security.md#document-classification) before tightening a level.
 
@@ -166,3 +166,9 @@ Only an operator with a separate `X-Management-Token` may use these GET routes o
 | /actuator/metrics/{name} | JSON measurements and available tags for a registered meter. Unregistered meters can return 404. |
 
 HTTP responses carry a generated `X-Request-Id`. Match it to the structured `requestId` in the backend completion log. Never send the management credential through the browser, in a URL or to an application API. Keep these paths on a private listener or network behind TLS and redact the header at every hop.
+
+## Sprint 8 capacity
+
+`GET /api/v1/organizations/{org}/storage` requires a live bearer session and active membership. A successful response contains `{"ownedBytes":231,"maxUploadBytes":52428800}` in bytes. Only the caller's published payloads under owned live and archived documents count, including versions submitted by other editors. Repeat restores count once. Pending writes and other owners' files are excluded. Tenant usage, free space, deduplication and physical references remain private. Missing authentication returns 401 and unavailable membership returns 404.
+
+New document and version POST requests can return 507 when the organization has insufficient logical capacity, 503 for storage unavailability and 413 for excessive size. Existing validation, authorization and version idempotency apply. A gateway can reject oversized requests before application error formatting.

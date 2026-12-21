@@ -1,10 +1,12 @@
-# Folio workspace · Sprint 6
+# Folio workspace · Sprint 8
+
+See the [desktop and mobile explorer](demo.md#recreate-the-screenshots) and [one-command stack startup](../README.md#quick-start-on-windows-or-linux). The My files root requests and shows your own logical usage, including versions and trash, and the upload limit. Repeated restores consume no additional bytes. A full organization can reject an upload even when your own usage is low. Folder, shared, search and filtered views skip the aggregate. An unavailable usage request does not block the file list.
 
 ## Start on Windows
 
-Start Docker Desktop. Use an existing checkout with a configured private `.env`, local storage, JDK 21+, Node 24 and npm 11. For a fresh setup, follow the [repository setup](../README.md#run-locally) to generate credentials first. Preserve your existing volumes and configuration. If your installation predates Flyway V9, follow the [upgrade instructions](mvp-demo.md#start-the-app) before first launch.
+Start Docker Desktop. Use an existing checkout with a configured private `.env`, local storage, JDK 21+, Node 24 and npm 11. For a fresh setup, follow the [repository setup](../README.md#run-locally) to generate credentials first. Preserve your existing volumes and configuration. Follow the [upgrade instructions](deployment.md#upgrade-and-rollback) before upgrading an existing installation.
 
-From the project root in PowerShell, run the following. Stop any existing Vite process first. The frontend dependency installation includes the local font and icon packages. Flyway applies migrations through V9 at backend startup. Check the [PostgreSQL prerequisite](database.md#v7-governance) first. The Sprint 4.5 screenshots below predate the new controls.
+From the project root in PowerShell, run the following. Stop any existing Vite process first. The frontend dependency installation includes the local font and icon packages. Flyway applies migrations through V13 at backend startup. Check the [PostgreSQL prerequisite](database.md#v7-governance) first. The Sprint 4.5 screenshots below predate the new controls.
 
 ```powershell
 Push-Location backend

@@ -59,6 +59,7 @@ class ApiExceptions extends ResponseEntityExceptionHandler {
             case INVALID -> HttpStatus.BAD_REQUEST;
             case CONFLICT -> HttpStatus.CONFLICT;
             case BLOCKED -> HttpStatus.UNPROCESSABLE_CONTENT;
+            case QUOTA -> HttpStatus.INSUFFICIENT_STORAGE;
             case TOO_LARGE -> HttpStatus.CONTENT_TOO_LARGE;
             case UNSUPPORTED -> HttpStatus.UNSUPPORTED_MEDIA_TYPE;
         };

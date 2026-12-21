@@ -12,6 +12,8 @@ import com.dms.document.application.DocumentModels.Scope;
 import com.dms.document.application.DocumentModels.Sort;
 
 public interface DocumentStore {
+    boolean fitsBudget(UUID organization, long defaultLimit, long bytes);
+    long ownedBytes(Scope scope);
     Optional<Folder> folder(Scope scope, UUID id);
     List<Folder> folders(Scope scope, UUID parent, boolean shared, int limit, int offset);
     List<Folder> breadcrumbs(Scope scope, UUID folder);

@@ -40,6 +40,9 @@ class DocumentStorage {
         if (!providers.containsKey(settings.defaultProvider())) {
             throw new IllegalArgumentException("The default storage provider must be enabled");
         }
+        if (providers.containsKey(StorageService.Provider.LOCAL)) {
+            metrics.gauge("folio.storage.usable.bytes", settings, s -> s.localDirectory().toFile().getUsableSpace());
+        }
         this.settings = settings;
         this.store = store;
         this.transactions = transactions;

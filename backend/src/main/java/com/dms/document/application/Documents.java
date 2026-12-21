@@ -26,11 +26,18 @@ public class Documents {
     private final Clock clock;
     private final UploadScanner scanner;
     private final int retentionDays;
+    private final long quota;
+    private final long minFree;
 
     Documents(Organizations organizations, DocumentStore store, DocumentStorage storage,
+              @org.springframework.beans.factory.annotation.Value("${DMS_STORAGE_QUOTA_BYTES:0}") long quota,
+              @org.springframework.beans.factory.annotation.Value("${DMS_MIN_FREE_BYTES:0}") long minFree,
               TransactionTemplate transactions, StorageSettings settings, Clock clock, UploadScanner scanner,
               @org.springframework.beans.factory.annotation.Value("${DMS_TRASH_RETENTION_DAYS:30}") int retentionDays) {
         if (retentionDays < 1 || retentionDays > 3650) throw new IllegalArgumentException("Trash retention must be 1..3650 days");
+        if (quota<0 || minFree<0) throw new IllegalArgumentException("Negative storage budget");
+        this.quota = quota;
+        this.minFree = minFree;
         this.retentionDays = retentionDays;
         this.scanner = scanner;
         this.organizations = organizations;
@@ -107,6 +114,12 @@ public class Documents {
     public Page<Item> list(Scope scope, UUID folder, String search, Filters filters, Sort sort, boolean shared, int limit, int offset) {
         authorize(scope, false);
         requireFolder(scope, folder);
+        if (java.util.stream.Stream.of(search,filters.tag(),filters.owner(),filters.fileType())
+                .anyMatch(value -> value != null && value.codePoints().anyMatch(Character::isISOControl))
+                || java.util.stream.Stream.of(filters.createdFrom(),filters.createdTo(),filters.modifiedFrom(),filters.modifiedTo())
+                .anyMatch(date -> date != null && (date.getYear() < 1 || date.getYear() > 9999))) {
+            throw new Rejected(INVALID);
+        }
         return Page.from(store.documents(scope, folder, search.strip(), filters, sort, shared, limit + 1, offset), limit, offset);
     }
 
@@ -153,6 +166,12 @@ public class Documents {
         return item(scope, id);
     }
 
+    @Transactional
+    public Usage usage(Scope scope) {
+        authorize(scope,false);
+        return new Usage(store.ownedBytes(scope), settings.maxUploadSize().toBytes());
+    }
+
     public Item upload(Scope scope, UUID folder, String filename, InputStream input) {
         return upload(scope, folder, null, null, filename, input).item();
     }
@@ -171,6 +190,9 @@ public class Documents {
         try (var payload = UploadPayload.stage(input, filename, settings.maxUploadSize().toBytes())) {
             boolean scanned = scanner.requireClean(payload.path());
             var object = new FileLocation(scope.organization(), UUID.randomUUID(), storage.defaultProvider(), UUID.randomUUID());
+            // Check the volume outside the tenant lock. A replay needs no new storage.
+            boolean lowSpace = object.storageProvider() == StorageService.Provider.LOCAL &&
+                    settings.localDirectory().toFile().getUsableSpace() - payload.size() < minFree;
             var prior = transactions.execute(tx -> {
                 authorize(scope, true);
                 if (parent != null) {
@@ -179,6 +201,8 @@ public class Documents {
                     var replay = replay(scope, parent, key, payload);
                     if (replay != null) return new Publication(current, replay);
                 } else writableTree(scope, folder);
+                if (lowSpace) throw new StorageService.Unavailable(null);
+                if (!store.fitsBudget(scope.organization(), quota, payload.size())) throw new Rejected(QUOTA);
                 store.reserve(reservation, object, folder, payload.filename(), payload.contentType(),
                         payload.size(), payload.sha256(), now().plusMinutes(15));
                 return null;

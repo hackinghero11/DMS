@@ -1,0 +1,31 @@
+services:
+  minio:
+    platform: linux/amd64
+    build: ./infra/minio
+    command: [server, /data]
+    mem_limit: 1g
+    environment:
+      MINIO_ROOT_USER: folio_demo
+      MINIO_ROOT_PASSWORD: ${DMS_MINIO_PASSWORD:?required}
+      MINIO_BROWSER: "off"
+    volumes: [minio-data:/data]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:9000/minio/health/ready]
+      interval: 4s
+      timeout: 3s
+      retries: 25
+  backend:
+    depends_on:
+      minio: {condition: service_healthy}
+    environment:
+      DMS_STORAGE_PROVIDER: S3
+      DMS_S3_ENABLED: "true"
+      DMS_S3_BUCKET: folio-demo
+      DMS_S3_ENDPOINT: http://minio:9000
+      DMS_S3_PATH_STYLE: "true"
+      DMS_DEMO_BUCKET_INIT: "true"
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: folio_demo
+      AWS_SECRET_ACCESS_KEY: ${DMS_MINIO_PASSWORD:?required}
+volumes:
+  minio-data:

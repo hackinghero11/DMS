@@ -1,0 +1,131 @@
+# Standalone deployment. Only the web gateway binds a host port.
+x-service: &service
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:18.7-alpine
+    networks: [data]
+    mem_limit: ${FOLIO_DB_RAM:-1g}
+    shm_size: 128m
+    environment:
+      POSTGRES_DB: dms
+      POSTGRES_USER: ${DMS_MIGRATION_USER:?required}
+      POSTGRES_PASSWORD: ${DMS_MIGRATION_PASSWORD:?required}
+      DMS_DB_USER: ${DMS_DB_USER:?required}
+      DMS_DB_PASSWORD: ${DMS_DB_PASSWORD:?required}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-dms-roles.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d dms']
+      interval: 4s
+      timeout: 3s
+      retries: 25
+  redis:
+    <<: *service
+    image: redis:8.10.1-alpine
+    networks: [data]
+    mem_limit: ${FOLIO_REDIS_RAM:-256m}
+    environment:
+      REDIS_PASSWORD: ${DMS_REDIS_PASSWORD:?required}
+    command: [sh, -ec, 'exec redis-server --requirepass "$$REDIS_PASSWORD" --maxmemory 160mb --maxmemory-policy noeviction --save "" --appendonly no']
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli PING | grep -qx PONG']
+      interval: 4s
+      timeout: 3s
+      retries: 20
+  backend:
+    <<: *service
+    networks: [data, default]
+    build:
+      context: ./backend
+      args: {SOURCE: "${FOLIO_BUILD:-compile}"}
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: ["/tmp:size=384m,mode=1777"]
+    mem_limit: ${FOLIO_API_RAM:-1536m}
+    cpus: ${FOLIO_API_CPUS:-2}
+    stop_grace_period: 60s
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=50 -XX:ActiveProcessorCount=2
+      SERVER_TOMCAT_THREADS_MAX: 80
+      SERVER_ADDRESS: 0.0.0.0
+      DMS_DB_URL: jdbc:postgresql://postgres:5432/dms
+      DMS_DB_USER: ${DMS_DB_USER:?required}
+      DMS_DB_PASSWORD: ${DMS_DB_PASSWORD:?required}
+      DMS_MIGRATION_USER: ${DMS_MIGRATION_USER:?required}
+      DMS_MIGRATION_PASSWORD: ${DMS_MIGRATION_PASSWORD:?required}
+      DMS_DB_POOL_SIZE: ${DMS_DB_POOL_SIZE:-10}
+      DMS_REDIS_HOST: redis
+      DMS_REDIS_PASSWORD: ${DMS_REDIS_PASSWORD:?required}
+      DMS_JWT_SIGNING_KEY: ${DMS_JWT_SIGNING_KEY:?required}
+      DMS_MANAGEMENT_TOKEN: ${DMS_MANAGEMENT_TOKEN:?required}
+      DMS_PUBLIC_ORIGIN: ${DMS_PUBLIC_ORIGIN:?required}
+      DMS_SMTP_HOST: ${DMS_SMTP_HOST:?required}
+      DMS_SMTP_PORT: ${DMS_SMTP_PORT:-587}
+      DMS_SMTP_AUTH: "true"
+      DMS_SMTP_TLS: "true"
+      DMS_SMTP_USER: ${DMS_SMTP_USER:-}
+      DMS_SMTP_PASSWORD: ${DMS_SMTP_PASSWORD:-}
+      DMS_MAIL_FROM: ${DMS_MAIL_FROM:?required}
+      DMS_TRASH_RETENTION_DAYS: ${DMS_TRASH_RETENTION_DAYS:-30}
+      DMS_CLAMAV_HOST: ${DMS_CLAMAV_HOST:-}
+      DMS_LOCAL_STORAGE_DIRECTORY: /var/lib/dms
+      SERVER_SHUTDOWN: graceful
+      SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: 45s
+      DMS_STORAGE_CLEANUP_ENABLED: ${DMS_STORAGE_CLEANUP_ENABLED:-true}
+      DMS_STORAGE_PROVIDER: ${DMS_STORAGE_PROVIDER:-LOCAL}
+      DMS_S3_ENABLED: ${DMS_S3_ENABLED:-false}
+      DMS_S3_BUCKET: ${DMS_S3_BUCKET:-}
+      DMS_S3_ENDPOINT: ${DMS_S3_ENDPOINT:-}
+      DMS_S3_PATH_STYLE: ${DMS_S3_PATH_STYLE:-false}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      DMS_MAX_UPLOAD_SIZE: ${DMS_MAX_UPLOAD_SIZE:-50MB}
+      DMS_MAX_REQUEST_SIZE: ${DMS_MAX_REQUEST_SIZE:-51MB}
+      DMS_STORAGE_QUOTA_BYTES: ${DMS_STORAGE_QUOTA_BYTES:-5368709120}
+      DMS_MIN_FREE_BYTES: ${DMS_MIN_FREE_BYTES:-536870912}
+      DMS_CLAMAV_PORT: ${DMS_CLAMAV_PORT:-3310}
+    volumes: [document-files:/var/lib/dms]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, 'printf "X-Management-Token: %s\n" "$$DMS_MANAGEMENT_TOKEN" | curl -fs -H @- http://127.0.0.1:8080/actuator/health >/dev/null']
+      interval: 10s
+      timeout: 5s
+      start_period: 45s
+      retries: 6
+  web:
+    <<: *service
+    build:
+      context: ./frontend
+      args: {SOURCE: "${FOLIO_BUILD:-compile}"}
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp:size=32m]
+    mem_limit: ${FOLIO_WEB_RAM:-128m}
+    depends_on:
+      backend: {condition: service_healthy}
+    ports:
+      - "127.0.0.1:${FOLIO_PORT:-8090}:8080"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/index.html]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+networks:
+  data: {internal: true}
+volumes:
+  document-files:
+  postgres-data:
